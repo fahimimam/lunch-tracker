@@ -1,30 +1,44 @@
 // ==UserScript==
-// @name         HRMS Lunch Eligibility Tracker (Inline + Sync)
+// @name         HRMS Lunch Eligibility Tracker (Inline + Sync + New Tab)
 // @namespace    hrms.lunch.tracker
-// @version      3.0.0
-// @description  Inline lunch eligibility card (local countdown) AND silent cloud sync to https://<your-domain>/api/lunch/clockin
+// @version      3.2.0
+// @description  Inline lunch card on Pathao HRMS, silent cloud sync, AND a glassmorphism widget pinned to Chrome's New Tab page powered by https://<your-domain>/api/lunch/state
 // @author       <your-name>
 // @match        *://*.pathao.com/*
-// @match        *://*.<your-domain>/*
+// @match        *://www.google.com/_/ChromeNewTab*
+// @match        *://www.google.com/webhp*
 // @run-at       document-idle
 // @grant        GM_setValue
 // @grant        GM_getValue
 // @grant        GM_addStyle
 // @connect      <your-domain>
+// @noframes
 // ==/UserScript==
 
 /*
  * Behaviour overview
  * ------------------
- *  1. Watch the Pathao "Checked In" <span> sibling of <h6>Checked In</h6>.
- *  2. Once we have a clock-in timestamp we render an in-page inline
- *     countdown card (same DOM/UX as v2.2.0 of the original script).
- *  3. In parallel we make a silent HTTPS POST to
- *     https://<your-domain>/api/lunch/clockin with
- *     { date: "YYYY-MM-DD", clockIn: "h:mm:ss AM/PM" } so the
- *     Go backend can expose a persistent glassmorphism widget.
- *  4. We dedupe per local calendar day using GM_setValue so we never
- *     spam the backend with retries after the first sync has succeeded.
+ *  Mode A — Pathao HRMS page (*://*.pathao.com/*)
+ *    1. Watch the "Checked In" <span> sibling of <h6>Checked In</h6>.
+ *    2. Once we have a clock-in timestamp we render an in-page inline
+ *       countdown card.
+ *    3. In parallel we make a silent HTTPS POST to /api/lunch/clockin so
+ *       the Go backend can expose a persistent widget.
+ *    4. We dedupe per local calendar day using GM_setValue so we never
+ *       spam the backend with retries after the first sync has succeeded.
+ *
+ *  Mode B — Chrome New Tab Page (*://www.google.com/_/ChromeNewTab*)
+ *    1. Inject a self-contained glassmorphism card pinned to the top-right
+ *       of the New Tab UI. No Pathao DOM dependency — purely an at-a-glance
+ *       read of /api/lunch/state.
+ *    2. Refresh every 60 s while the tab is open. The NTP unmounts on
+ *       tab-switch, so we re-render from scratch each time the user
+ *       spawns a new tab.
+ *    3. Surface Weekend / OnLeave / NotClockedIn / ClockedIn / Eligible
+ *       copy so the card always says something meaningful.
+ *
+ *  Mode C — <your-domain> (any subpath) is intentionally not in
+ *    @match, so the widget page itself is left untouched by the userscript.
  */
 
 (function () {
@@ -33,425 +47,454 @@
   // ---------------------------------------------------------------------
   // Configuration
   // ---------------------------------------------------------------------
-  const SYNC_ENDPOINT = 'https://<your-domain>/api/lunch/clockin';
-  const TARGET_MS     = (6 * 60 + 45) * 60 * 1000;          // 6h 45m
-  const CARD_ID       = 'lunch-tracker-inline-9f21';
-  const POLL_INTERVAL_MS       = 1000;
-  const DOM_RETRY_INTERVAL_MS  = 2000;
-  const OBSERVER_DEBOUNCE_MS   = 400;
-  const SYNC_DEBOUNCE_MS       = 1500;                       // coalesce bursts of DOM updates
+  const SYNC_ENDPOINT    = 'https://<your-domain>/api/lunch/clockin';
+  const STATE_ENDPOINT   = 'https://<your-domain>/api/lunch/state';
+  const LEAVE_ENDPOINT   = 'https://<your-domain>/api/lunch/leave';
+  const TARGET_MS        = (6 * 60 + 45) * 60 * 1000; // 6h 45m
+  const CARD_ID          = 'lunch-tracker-inline-9f21';
+  const NTP_CARD_ID      = 'lunch-tracker-ntp-7d4a';
+  const NTP_REFRESH_MS   = 60_000;
+  const POLL_INTERVAL_MS = 1000;
+  const OBSERVER_DEBOUNCE_MS = 400;
+  const SYNC_DEBOUNCE_MS     = 1500;
 
   // ---------------------------------------------------------------------
-  // Module-scoped state
+  // Mode selection
   // ---------------------------------------------------------------------
-  let clockInDate    = null;
-  let cardEl         = null;
-  let countdownTimer = null;
-  let domRetryTimer  = null;
-  let observer       = null;
-  let observerScheduled = false;
-  let syncTimer       = null;
-  let lastSyncedKey   = null;        // `${date}|${clockIn}` — dedupe guard
+  const isPathao = location.host.endsWith('.pathao.com');
+  const isNewTab = location.host === 'www.google.com' &&
+    (location.pathname.startsWith('/_/ChromeNewTab') ||
+     location.pathname === '/webhp');
 
-  // ---------------------------------------------------------------------
-  // DOM helpers
-  // ---------------------------------------------------------------------
+  if (isNewTab) {
+    bootNewTab();
+  } else if (isPathao) {
+    bootPathao();
+  } else {
+    return; // nothing to do on unrelated pages
+  }
 
-  function findCheckedInSpan() {
-    try {
-      const headings = document.querySelectorAll('h6');
-      for (const h of headings) {
-        if ((h.textContent || '').trim().toLowerCase() === 'checked in') {
-          let span = h.nextElementSibling;
-          if (span && span.tagName === 'SPAN' && span.textContent.trim()) {
-            return { heading: h, span };
-          }
-          const container = h.parentElement;
-          if (container) {
-            for (const s of container.querySelectorAll('span')) {
-              if (s.textContent.trim()) return { heading: h, span: s };
-            }
-          }
+  // =====================================================================
+  // Mode A — Pathao inline card + silent cloud sync
+  // =====================================================================
+  function bootPathao() {
+    let cardEl       = null;
+    let observer     = null;
+    let lastSyncedKey = null;
+    let observerScheduled = false;
+    let pollTimer    = null;
+    let syncTimer    = null;
+    const todayKey = () => new Date().toLocaleDateString('en-CA'); // YYYY-MM-DD
+
+    function findCheckedInSpan() {
+      const headers = Array.from(document.querySelectorAll('h6'));
+      for (const h of headers) {
+        const txt = (h.textContent || '').trim().toLowerCase();
+        if (txt !== 'checked in') continue;
+        const span = h.parentElement
+          ? h.parentElement.querySelector('span')
+          : h.nextElementSibling;
+        if (span && span.textContent.trim()) return { span };
+      }
+      return null;
+    }
+
+    function getDedupKey() {
+      try { return GM_getValue('lunchTracker:syncedKey', ''); }
+      catch (e) { return ''; }
+    }
+    function setDedupKey(v) {
+      try { GM_setValue('lunchTracker:syncedKey', v); } catch (e) { /* GM unavailable */ }
+    }
+
+    function setCardIdleMessage(msg) {
+      if (!cardEl) return;
+      const status = cardEl.querySelector('[data-lunch-status]');
+      const meta   = cardEl.querySelector('[data-lunch-meta]');
+      if (status) status.textContent = msg;
+      if (meta)   meta.textContent   = 'Waiting for Pathao HRMS data...';
+    }
+
+    function createCard() {
+      if (cardEl) return cardEl;
+      GM_addStyle(`
+        #${CARD_ID} {
+          position: fixed;
+          top: 16px;
+          right: 16px;
+          z-index: 2147483000;
+          width: 280px;
+          padding: 16px 18px;
+          border-radius: 18px;
+          color: #f5f5fa;
+          font-family: ui-sans-serif, system-ui, -apple-system, "SF Pro Display",
+                       "Segoe UI", Roboto, sans-serif;
+          background: rgba(20, 14, 38, 0.78);
+          backdrop-filter: blur(22px) saturate(140%);
+          -webkit-backdrop-filter: blur(22px) saturate(140%);
+          border: 1px solid rgba(255, 255, 255, 0.12);
+          box-shadow: 0 24px 60px rgba(0, 0, 0, 0.45);
+          font-size: 14px;
+          line-height: 1.4;
         }
-      }
-    } catch (e) {
-      console.warn('[LunchTracker] DOM query failed:', e);
+        #${CARD_ID} h1 {
+          margin: 0 0 10px;
+          font-size: 12px;
+          letter-spacing: 0.18em;
+          text-transform: uppercase;
+          color: #a0a0b0;
+          font-weight: 600;
+        }
+        #${CARD_ID} [data-lunch-status] { margin: 0 0 6px; font-weight: 600; font-size: 16px; }
+        #${CARD_ID} [data-lunch-meta]   { margin: 0;    color: #c8c8d6; font-size: 12px; }
+        #${CARD_ID} .pill {
+          display: inline-block; padding: 2px 8px; border-radius: 999px;
+          font-size: 11px; font-weight: 600; letter-spacing: 0.04em;
+          text-transform: uppercase; margin-left: 6px;
+        }
+        #${CARD_ID} .pill.eligible  { background: rgba(125,249,194,0.18); color: #7df9c2; }
+        #${CARD_ID} .pill.clockedin { background: rgba(255,184,107,0.18); color: #ffb86b; }
+      `);
+      cardEl = document.createElement('aside');
+      cardEl.id = CARD_ID;
+      cardEl.innerHTML = `
+        <h1>Lunch Tracker</h1>
+        <p data-lunch-status>Waiting for clock-in data...</p>
+        <p data-lunch-meta>Polling Pathao HRMS...</p>
+      `;
+      document.body.appendChild(cardEl);
+      return cardEl;
     }
-    return null;
-  }
 
-  function findHostCard(heading) {
-    let node = heading;
-    let best = null;
-    for (let i = 0; i < 10 && node; i++) {
-      const parent = node.parentElement;
-      if (!parent) break;
-      const rect = parent.getBoundingClientRect();
-      if (rect.width > 250 && rect.height > 150) {
-        best = parent;
-      }
-      node = parent;
+    function msToHMS(ms) {
+      const total = Math.max(0, Math.floor(ms / 1000));
+      const h = Math.floor(total / 3600);
+      const m = Math.floor((total % 3600) / 60);
+      const s = total % 60;
+      return `${h}h ${String(m).padStart(2, '0')}m ${String(s).padStart(2, '0')}s`;
     }
-    return best || heading.closest('div') || heading.parentElement;
-  }
 
-  function sampleCardStyles(cardEl) {
-    const cs = window.getComputedStyle(cardEl);
-    return { fontFamily: cs.fontFamily || 'inherit' };
-  }
-
-  // ---------------------------------------------------------------------
-  // Time helpers
-  // ---------------------------------------------------------------------
-
-  function parseTimeStringToDate(timeStr) {
-    if (!timeStr) return null;
-    const m = String(timeStr).trim().match(/^(\d{1,2}):(\d{2}):(\d{2})\s*(AM|PM)$/i);
-    if (!m) return null;
-    let [, hh, mm, ss, mer] = m;
-    let hours = parseInt(hh, 10);
-    const minutes = parseInt(mm, 10);
-    const seconds = parseInt(ss, 10);
-    if ([hours, minutes, seconds].some(isNaN) || hours < 1 || hours > 12) return null;
-    mer = mer.toUpperCase();
-    if (mer === 'PM' && hours !== 12) hours += 12;
-    if (mer === 'AM' && hours === 12) hours = 0;
-    const now = new Date();
-    return new Date(now.getFullYear(), now.getMonth(), now.getDate(),
-                    hours, minutes, seconds, 0);
-  }
-
-  function formatTime(date) {
-    if (!date || isNaN(date.getTime())) return '--:--:-- --';
-    try {
-      return date.toLocaleTimeString('en-US',
-        { hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: true });
-    } catch (e) { return '--:--:-- --'; }
-  }
-
-  function formatDuration(ms) {
-    if (ms < 0) ms = 0;
-    const total = Math.floor(ms / 1000);
-    const h = Math.floor(total / 3600);
-    const m = Math.floor((total % 3600) / 60);
-    const s = total % 60;
-    const pad = (n) => String(n).padStart(2, '0');
-    return `${pad(h)}:${pad(m)}:${pad(s)}`;
-  }
-
-  function localDateString(d) {
-    const yyyy = d.getFullYear();
-    const mm   = String(d.getMonth() + 1).padStart(2, '0');
-    const dd   = String(d.getDate()).padStart(2, '0');
-    return `${yyyy}-${mm}-${dd}`;
-  }
-
-  // Convert a 24-hour Date -> "h:mm:ss AM/PM" wire format.
-  function dateToAmPmString(d) {
-    let h = d.getHours();
-    const m = d.getMinutes();
-    const s = d.getSeconds();
-    const mer = h >= 12 ? 'PM' : 'AM';
-    h = h % 12; if (h === 0) h = 12;
-    return `${h}:${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')} ${mer}`;
-  }
-
-  // ---------------------------------------------------------------------
-  // Card injection
-  // ---------------------------------------------------------------------
-
-  function injectStyles() {
-    if (document.getElementById(CARD_ID + '-style')) return;
-    if (typeof GM_addStyle === 'function') {
-      GM_addStyle(stylesheet());
-      const marker = document.createElement('style');
-      marker.id = CARD_ID + '-style';
-      marker.textContent = '/* marker */';
-      document.head.appendChild(marker);
-      return;
+    function formatHMSSince(clockInDate) {
+      const elapsed = Date.now() - clockInDate.getTime();
+      if (elapsed <= 0) return { elapsed: '0s', remaining: msToHMS(TARGET_MS), eligible: false };
+      if (elapsed >= TARGET_MS) return { elapsed: msToHMS(elapsed), remaining: '0s', eligible: true };
+      return { elapsed: msToHMS(elapsed), remaining: msToHMS(TARGET_MS - elapsed), eligible: false };
     }
-    const style = document.createElement('style');
-    style.id = CARD_ID + '-style';
-    style.textContent = stylesheet();
-    document.head.appendChild(style);
-  }
 
-  function stylesheet() {
-    return `
-      #${CARD_ID} {
-        position: static !important;
-        display: block !important;
-        visibility: visible !important;
-        opacity: 1 !important;
-        margin: 16px 0 0 0 !important;
-        padding-top: 16px !important;
-        box-sizing: border-box !important;
-        width: 100% !important;
-        border-top: 1px solid rgba(145,158,171,0.24) !important;
-      }
-      #${CARD_ID} .lt-title {
-        font-size: 14px !important; font-weight: 700 !important;
-        margin-bottom: 10px !important; color: #212B36 !important;
-      }
-      #${CARD_ID} .lt-row {
-        display: flex !important; justify-content: space-between !important;
-        align-items: baseline !important; margin: 4px 0 !important;
-        font-size: 13px !important;
-      }
-      #${CARD_ID} .lt-label { color: #637381 !important; }
-      #${CARD_ID} .lt-value { font-weight: 600 !important; color: #212B36 !important; }
-      #${CARD_ID} .lt-countdown {
-        font-size: 22px !important; font-weight: 700 !important;
-        margin-top: 8px !important; letter-spacing: 0.5px !important;
-        color: #212B36 !important;
-      }
-      #${CARD_ID} .lt-status {
-        margin-top: 10px !important; padding: 6px 10px !important;
-        border-radius: 8px !important; text-align: center !important;
-        font-weight: 600 !important; font-size: 12px !important;
-        background: rgba(145,158,171,0.16) !important; color: #637381 !important;
-      }
-      #${CARD_ID}.lt-eligible .lt-status {
-        background: rgba(34,197,94,0.12) !important; color: #16a34a !important;
-      }
-      #${CARD_ID}.lt-eligible .lt-countdown { color: #16a34a !important; }
-    `;
-  }
-
-  function createCard() {
-    if (cardEl && document.body.contains(cardEl)) return cardEl;
-    const existing = document.getElementById(CARD_ID);
-    if (existing) { cardEl = existing; return cardEl; }
-
-    const found = findCheckedInSpan();
-    if (!found) return null;
-
-    const hostCard = findHostCard(found.heading);
-    if (!hostCard) return null;
-
-    injectStyles();
-    const styles = sampleCardStyles(hostCard);
-
-    const el = document.createElement('div');
-    el.id = CARD_ID;
-    el.style.setProperty('font-family', styles.fontFamily, 'important');
-    el.innerHTML = `
-      <div class="lt-title">Lunch Eligibility</div>
-      <div class="lt-row"><span class="lt-label">Clock In</span><span class="lt-value" data-field="clockin">--:--:-- --</span></div>
-      <div class="lt-row"><span class="lt-label">Target Exit</span><span class="lt-value" data-field="target">--:--:-- --</span></div>
-      <div class="lt-countdown" data-field="countdown">--:--:--</div>
-      <div class="lt-status" data-field="status">Waiting for clock-in data...</div>
-    `;
-
-    withObserverPaused(() => { hostCard.appendChild(el); });
-    cardEl = el;
-    return el;
-  }
-
-  function withObserverPaused(fn) {
-    try {
-      if (observer) observer.disconnect();
-      fn();
-    } finally {
-      if (observer) attachObserver();
+    function dateToAmPmString(d) {
+      let h = d.getHours();
+      const m = String(d.getMinutes()).padStart(2, '0');
+      const s = String(d.getSeconds()).padStart(2, '0');
+      const ampm = h >= 12 ? 'PM' : 'AM';
+      h = h % 12; if (h === 0) h = 12;
+      return `${h}:${m}:${s} ${ampm}`;
     }
-  }
 
-  function updateCardFields(clockIn, targetExit, remainingMs, eligible) {
-    if (!cardEl || !document.body.contains(cardEl)) return;
-    try {
-      const set = (sel, val) => { const n = cardEl.querySelector(sel); if (n) n.textContent = val; };
-      set('[data-field="clockin"]',   formatTime(clockIn));
-      set('[data-field="target"]',    formatTime(targetExit));
-      set('[data-field="countdown"]', formatDuration(remainingMs));
-      const statusField = cardEl.querySelector('[data-field="status"]');
+    function renderClockIn(clockInDate) {
+      const card = createCard();
+      if (!card) return;
+      const status = card.querySelector('[data-lunch-status]');
+      const meta   = card.querySelector('[data-lunch-meta]');
+      const { elapsed, remaining, eligible } = formatHMSSince(clockInDate);
+
+      // Strip any stale pill
+      card.querySelectorAll('.pill').forEach(n => n.remove());
+
       if (eligible) {
-        cardEl.classList.add('lt-eligible');
-        if (statusField) statusField.textContent = 'Eligible for Lunch!';
+        status.innerHTML = `Eligible for lunch <span class="pill eligible">Eligible</span>`;
+        meta.textContent = `Clocked in ${elapsed} ago`;
       } else {
-        cardEl.classList.remove('lt-eligible');
-        if (statusField) statusField.textContent = 'Waiting to reach threshold...';
+        status.innerHTML = `Counting down <span class="pill clockedin">Clocked In</span>`;
+        meta.textContent = `Clocked in ${elapsed} ago · eligible in ${remaining}`;
       }
-    } catch (e) {
-      console.warn('[LunchTracker] Card update failed:', e);
     }
-  }
 
-  function setCardIdleMessage(message) {
-    if (!cardEl || !document.body.contains(cardEl)) return;
-    try {
-      const statusField   = cardEl.querySelector('[data-field="status"]');
-      const countdownField = cardEl.querySelector('[data-field="countdown"]');
-      if (statusField)   statusField.textContent   = message;
-      if (countdownField) countdownField.textContent = '--:--:--';
-      cardEl.classList.remove('lt-eligible');
-    } catch (e) {}
-  }
-
-  // ---------------------------------------------------------------------
-  // Countdown
-  // ---------------------------------------------------------------------
-
-  function tickCountdown() {
-    if (!clockInDate) return;
-    try {
-      const now         = new Date();
-      const targetExit  = new Date(clockInDate.getTime() + TARGET_MS);
-      const remainingMs = targetExit.getTime() - now.getTime();
-      updateCardFields(clockInDate, targetExit, remainingMs, remainingMs <= 0);
-    } catch (e) {
-      console.warn('[LunchTracker] Countdown tick failed:', e);
-    }
-  }
-
-  function startCountdownLoop() {
-    if (countdownTimer) return;
-    tickCountdown();
-    countdownTimer = setInterval(tickCountdown, POLL_INTERVAL_MS);
-  }
-
-  // ---------------------------------------------------------------------
-  // Cloud sync (POST -> <your-domain>)
-  // ---------------------------------------------------------------------
-
-  // Try to remember the last successful sync per (date, clockIn) key.
-  // We use GM_* when available so it survives script-level resets, but
-  // gracefully degrade to sessionStorage if the user has not granted
-  // GM_setValue.
-  function getDedupKey() {
-    try {
-      if (typeof GM_getValue === 'function') {
-        return `dedup:${GM_getValue('dedupLunchKey', '') || ''}`;
+    function syncClockIn(clockInDate) {
+      if (!clockInDate || isNaN(clockInDate.getTime())) return;
+      const key = `${todayKey()}|${clockInDate.toISOString()}`;
+      if (lastSyncedKey === key || getDedupKey() === key) return;
+      const body = {
+        date: todayKey(),
+        clockIn: dateToAmPmString(clockInDate),
+      };
+      try {
+        fetch(SYNC_ENDPOINT, {
+          method: 'POST',
+          mode: 'cors',
+          credentials: 'omit',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(body),
+        }).then((resp) => {
+          if (!resp.ok) {
+            console.warn('[LunchTracker] sync failed:', resp.status);
+            return;
+          }
+          return resp.json().then((payload) => {
+            lastSyncedKey = key;
+            setDedupKey(key);
+            console.info('[LunchTracker] synced clock-in:', payload);
+          });
+        }).catch((err) => {
+          console.warn('[LunchTracker] sync error:', err);
+        });
+      } catch (e) {
+        console.warn('[LunchTracker] sync threw:', e);
       }
-    } catch (e) { /* ignored */ }
-    return `dedup:${sessionStorage.getItem('lunchTracker.dedupKey') || ''}`;
-  }
-  function setDedupKey(value) {
-    try {
-      if (typeof GM_setValue === 'function') {
-        GM_setValue('dedupLunchKey', value);
+    }
+
+    function parseClockInText(rawText) {
+      const m = rawText.match(/(\d{1,2}):(\d{2})(?::(\d{2}))?\s*(AM|PM|am|pm)/);
+      if (!m) return null;
+      let h = parseInt(m[1], 10);
+      const min = parseInt(m[2], 10);
+      const sec = m[3] ? parseInt(m[3], 10) : 0;
+      const ampm = m[4].toUpperCase();
+      if (ampm === 'PM' && h < 12) h += 12;
+      if (ampm === 'AM' && h === 12) h = 0;
+      const d = new Date();
+      d.setHours(h, min, sec, 0);
+      return d;
+    }
+
+    function tryInitFromDOM() {
+      const found = findCheckedInSpan();
+      if (!found) {
+        if (cardEl) setCardIdleMessage('Waiting for clock-in data...');
+        return;
       }
-      sessionStorage.setItem('lunchTracker.dedupKey', value);
-    } catch (e) { /* ignored */ }
-  }
-
-  function scheduleSync(payload) {
-    if (!payload || !payload.date || !payload.clockIn) return;
-    const key = `${payload.date}|${payload.clockIn}`;
-    if (key === lastSyncedKey || key === getDedupKey()) return;
-
-    if (syncTimer) clearTimeout(syncTimer);
-    syncTimer = setTimeout(() => sendSync(payload, key), SYNC_DEBOUNCE_MS);
-  }
-
-  function sendSync(payload, key) {
-    try {
-      const body = JSON.stringify(payload);
-      // Tampermonkey synthesises a proper Fetch API on HTTPS origins.
-      fetch(SYNC_ENDPOINT, {
-        method:  'POST',
-        mode:    'cors',
-        cache:   'no-store',
-        credentials: 'omit',
-        headers: { 'Content-Type': 'application/json', 'Accept': 'application/json' },
-        body:    body,
-        keepalive: true
-      }).then((resp) => {
-        if (!resp.ok) {
-          console.warn('[LunchTracker] sync failed:', resp.status, payload);
-          return;
-        }
-        lastSyncedKey = key;
-        setDedupKey(key);
-        console.info('[LunchTracker] synced clock-in:', payload);
-      }).catch((err) => {
-        // Don't surface to the user — sync is best-effort.
-        console.warn('[LunchTracker] sync error:', err, payload);
-      });
-    } catch (e) {
-      console.warn('[LunchTracker] sync threw:', e);
+      const card = createCard();
+      if (!card) return;
+      const rawText = found.span.textContent.trim();
+      const parsed  = parseClockInText(rawText);
+      if (!parsed) {
+        setCardIdleMessage('Unrecognised clock-in format');
+        return;
+      }
+      renderClockIn(parsed);
+      scheduleSync(parsed);
     }
-  }
 
-  // ---------------------------------------------------------------------
-  // Bootstrap
-  // ---------------------------------------------------------------------
-
-  function tryInitFromDOM() {
-    const found = findCheckedInSpan();
-    if (!found) {
-      if (cardEl) setCardIdleMessage('Waiting for clock-in data...');
-      return;
+    function scheduleSync(clockInDate) {
+      if (syncTimer) clearTimeout(syncTimer);
+      syncTimer = setTimeout(() => {
+        syncClockIn(clockInDate);
+        syncTimer = null;
+      }, SYNC_DEBOUNCE_MS);
     }
-    const card = createCard();
-    if (!card) return;
 
-    const rawText = found.span.textContent.trim();
-    const parsed  = parseTimeStringToDate(rawText);
-    if (!parsed) { setCardIdleMessage('Unable to parse clock-in time.'); return; }
-
-    if (!clockInDate || clockInDate.getTime() !== parsed.getTime()) {
-      clockInDate = parsed;
+    function scheduleObserver() {
+      if (observerScheduled) return;
+      observerScheduled = true;
+      setTimeout(() => {
+        observerScheduled = false;
+        try { tryInitFromDOM(); }
+        catch (e) { console.warn('[LunchTracker] Observer callback error:', e); }
+      }, OBSERVER_DEBOUNCE_MS);
     }
-    startCountdownLoop();
 
-    scheduleSync({
-      date:    localDateString(clockInDate),
-      clockIn: dateToAmPmString(clockInDate)
+    function startObserver() {
+      if (observer) return;
+      observer = new MutationObserver(scheduleObserver);
+      observer.observe(document.body, { childList: true, subtree: true, characterData: true });
+    }
+
+    function startPolling() {
+      if (pollTimer) return;
+      pollTimer = setInterval(tryInitFromDOM, POLL_INTERVAL_MS);
+    }
+
+    // Kick everything off
+    tryInitFromDOM();
+    startObserver();
+    startPolling();
+    document.addEventListener('visibilitychange', () => {
+      if (!document.hidden) tryInitFromDOM();
     });
   }
 
-  function scheduleObserverCallback() {
-    if (observerScheduled) return;
-    observerScheduled = true;
-    setTimeout(() => {
-      observerScheduled = false;
-      try { tryInitFromDOM(); } catch (e) { console.warn('[LunchTracker] Observer callback error:', e); }
-    }, OBSERVER_DEBOUNCE_MS);
-  }
+  // =====================================================================
+  // Mode B — Chrome New Tab glassmorphism card
+  // =====================================================================
+  function bootNewTab() {
+    let ntpCard      = null;
+    let refreshTimer = null;
 
-  function attachObserver() {
-    try {
-      observer = new MutationObserver((mutations) => {
-        const onlyOwnCard = mutations.every(m =>
-          cardEl && (m.target === cardEl || cardEl.contains(m.target))
-        );
-        if (onlyOwnCard) return;
-        scheduleObserverCallback();
-      });
-      observer.observe(document.body, { childList: true, subtree: true });
-    } catch (e) {
-      console.warn('[LunchTracker] Failed to attach MutationObserver:', e);
+    GM_addStyle(`
+      #${NTP_CARD_ID} {
+        position: fixed;
+        top: 96px;
+        right: 24px;
+        z-index: 2147483600;
+        width: 320px;
+        padding: 22px 24px;
+        border-radius: 22px;
+        color: #f5f5fa;
+        font-family: ui-sans-serif, system-ui, -apple-system, "SF Pro Display",
+                     "Segoe UI", Roboto, sans-serif;
+        background: rgba(20, 14, 38, 0.72);
+        backdrop-filter: blur(22px) saturate(140%);
+        -webkit-backdrop-filter: blur(22px) saturate(140%);
+        border: 1px solid rgba(255, 255, 255, 0.12);
+        box-shadow: 0 30px 80px rgba(0, 0, 0, 0.45);
+        font-size: 14px;
+        line-height: 1.45;
+        animation: lunchTrackerFade 0.25s ease-out;
+      }
+      @keyframes lunchTrackerFade {
+        from { opacity: 0; transform: translateY(-8px); }
+        to   { opacity: 1; transform: translateY(0); }
+      }
+      #${NTP_CARD_ID} h1 {
+        margin: 0 0 14px;
+        font-size: 11px;
+        letter-spacing: 0.2em;
+        text-transform: uppercase;
+        color: #a0a0b0;
+        font-weight: 600;
+      }
+      #${NTP_CARD_ID} [data-ntp-status] {
+        margin: 0 0 8px;
+        font-weight: 700;
+        font-size: 22px;
+        line-height: 1.25;
+      }
+      #${NTP_CARD_ID} [data-ntp-meta] {
+        margin: 0 0 18px;
+        color: #c8c8d6;
+        font-size: 12px;
+      }
+      #${NTP_CARD_ID} .pill {
+        display: inline-block; padding: 3px 10px; border-radius: 999px;
+        font-size: 11px; font-weight: 600; letter-spacing: 0.04em;
+        text-transform: uppercase; margin-left: 6px;
+      }
+      #${NTP_CARD_ID} .pill.eligible  { background: rgba(125,249,194,0.18); color: #7df9c2; }
+      #${NTP_CARD_ID} .pill.clockedin { background: rgba(255,184,107,0.18); color: #ffb86b; }
+      #${NTP_CARD_ID} .pill.idle      { background: rgba(160,160,176,0.18); color: #c8c8d6; }
+      #${NTP_CARD_ID} .pill.weekend   { background: rgba(125,249,194,0.18); color: #7df9c2; }
+      #${NTP_CARD_ID} .pill.leave     { background: rgba(255,184,107,0.18); color: #ffb86b; }
+      #${NTP_CARD_ID} button {
+        appearance: none;
+        border: 1px solid rgba(255, 255, 255, 0.14);
+        background: rgba(255, 255, 255, 0.06);
+        color: #f5f5fa;
+        padding: 8px 14px;
+        border-radius: 12px;
+        font: inherit;
+        cursor: pointer;
+        transition: background 0.15s ease, transform 0.1s ease;
+      }
+      #${NTP_CARD_ID} button:hover  { background: rgba(255, 255, 255, 0.12); }
+      #${NTP_CARD_ID} button:active { transform: translateY(1px); }
+      #${NTP_CARD_ID} [data-ntp-actions] {
+        display: flex; gap: 8px; flex-wrap: wrap;
+      }
+    `);
+
+    function ensureCard() {
+      if (ntpCard && document.body.contains(ntpCard)) return ntpCard;
+      document.querySelectorAll('#' + NTP_CARD_ID).forEach((n) => n.remove());
+      ntpCard = document.createElement('aside');
+      ntpCard.id = NTP_CARD_ID;
+      ntpCard.innerHTML = `
+        <h1>Lunch Tracker</h1>
+        <p data-ntp-status>Loading…</p>
+        <p data-ntp-meta>Fetching today's state.</p>
+        <div data-ntp-actions>
+          <button data-ntp-refresh type="button">Refresh</button>
+          <button data-ntp-leave   type="button">Mark as on Leave</button>
+        </div>
+      `;
+      document.body.appendChild(ntpCard);
+      ntpCard.querySelector('[data-ntp-refresh]')
+        .addEventListener('click', () => load(true));
+      ntpCard.querySelector('[data-ntp-leave]')
+        .addEventListener('click', onLeaveClick);
+      return ntpCard;
     }
-  }
 
-  function startRetryFallback() {
-    if (domRetryTimer) return;
-    domRetryTimer = setInterval(() => {
-      try { tryInitFromDOM(); } catch (e) { console.warn('[LunchTracker] Retry loop error:', e); }
-    }, DOM_RETRY_INTERVAL_MS);
-  }
-
-  function init() {
-    try {
-      tryInitFromDOM();
-      attachObserver();
-      startRetryFallback();
-    } catch (e) {
-      console.warn('[LunchTracker] Initialization failed:', e);
+    function pillClassFor(status) {
+      return ({
+        NotClockedIn: 'idle',
+        ClockedIn:    'clockedin',
+        Eligible:     'eligible',
+        OnLeave:      'leave',
+        Weekend:      'weekend',
+      })[status] || 'idle';
     }
-  }
 
-  if (document.readyState === 'complete' || document.readyState === 'interactive') {
-    setTimeout(init, 300);
-  } else {
-    document.addEventListener('DOMContentLoaded', () => setTimeout(init, 300));
-  }
+    function renderState(state) {
+      const card = ensureCard();
+      const statusEl = card.querySelector('[data-ntp-status]');
+      const metaEl   = card.querySelector('[data-ntp-meta]');
 
-  window.addEventListener('beforeunload', () => {
-    if (countdownTimer) clearInterval(countdownTimer);
-    if (domRetryTimer)  clearInterval(domRetryTimer);
-    if (syncTimer)      clearTimeout(syncTimer);
-    if (observer)       observer.disconnect();
-  });
+      card.querySelectorAll('.pill').forEach((n) => n.remove());
+      const pill = document.createElement('span');
+      pill.className = 'pill ' + pillClassFor(state.status);
+      pill.textContent = state.status;
+
+      statusEl.textContent = state.message || '—';
+      statusEl.appendChild(document.createTextNode(' '));
+      statusEl.appendChild(pill);
+
+      metaEl.textContent =
+        'Local date: ' + state.date +
+        (state.clockIn ? ' · Clock-in: ' + state.clockIn : '') +
+        (state.weekend ? ' · Weekend' : '');
+    }
+
+    function renderUnavailable(err) {
+      const card = ensureCard();
+      card.querySelector('[data-ntp-status]').textContent = 'Backend unreachable';
+      card.querySelector('[data-ntp-meta]').textContent =
+        'Could not reach <your-domain> — ' + (err && err.message ? err.message : 'offline?');
+    }
+
+    async function load(manual) {
+      try {
+        const resp = await fetch(STATE_ENDPOINT, {
+          method: 'GET',
+          mode: 'cors',
+          credentials: 'omit',
+          cache: 'no-store',
+        });
+        if (!resp.ok) throw new Error('HTTP ' + resp.status);
+        const state = await resp.json();
+        renderState(state);
+      } catch (err) {
+        console.warn('[LunchTracker] state fetch failed:', err);
+        renderUnavailable(err);
+      }
+      if (manual) console.info('[LunchTracker] manual refresh');
+    }
+
+    async function onLeaveClick() {
+      if (!confirm('Mark today as on leave?')) return;
+      try {
+        await fetch(LEAVE_ENDPOINT, {
+          method: 'POST',
+          mode: 'cors',
+          credentials: 'omit',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({}),
+        });
+      } catch (err) {
+        console.warn('[LunchTracker] leave POST failed:', err);
+      }
+      load(false);
+    }
+
+    // First render — give the NTP a frame to settle.
+    requestAnimationFrame(() => requestAnimationFrame(load));
+    refreshTimer = setInterval(() => load(false), NTP_REFRESH_MS);
+
+    document.addEventListener('visibilitychange', () => {
+      if (document.hidden) {
+        if (refreshTimer) { clearInterval(refreshTimer); refreshTimer = null; }
+      } else {
+        if (!refreshTimer) refreshTimer = setInterval(() => load(false), NTP_REFRESH_MS);
+        load(false);
+      }
+    });
+  }
 })();
