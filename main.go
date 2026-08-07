@@ -31,7 +31,7 @@ const (
 	// overridable at runtime via the LUNCH_ADDR env var so that local
 	// dev / smoke tests can avoid port 5000 on systems where it is
 	// already taken (macOS AirPlay Receiver is the usual culprit).
-	listenAddrDefault = ":8081"
+	listenAddrDefault = "127.0.0.1:5000"
 
 	// dataFile is the on-disk JSON store for clock-in records.
 	dataFile = "data.json"
@@ -54,6 +54,7 @@ const (
 var allowedOrigins = []string{
 	"https://<your-domain>",
 	"https://*.pathao.com",
+	"https://www.google.com", // Chrome new-tab page hosts the userscript
 	"http://localhost",
 	"http://127.0.0.1",
 }
@@ -68,6 +69,7 @@ type ClockIn struct {
 	Date    string `json:"date"`    // YYYY-MM-DD (local)
 	ClockIn string `json:"clockIn"` // hh:mm:ss AM/PM
 	SavedAt int64  `json:"savedAt"` // unix epoch seconds (server side)
+	Leave   bool   `json:"leave"`   // true when the user is on leave that day
 }
 
 // Store is a goroutine-safe map from YYYY-MM-DD -> latest ClockIn.
@@ -218,6 +220,8 @@ func newServer(store *Store) *server {
 func (s *server) routes() *http.ServeMux {
 	mux := http.NewServeMux()
 	mux.HandleFunc("POST /api/lunch/clockin", s.handleClockIn)
+	mux.HandleFunc("GET /api/lunch/state", s.handleState)
+	mux.HandleFunc("POST /api/lunch/leave", s.handleLeave)
 	mux.HandleFunc("GET /api/lunch/widget", s.handleWidget)
 	mux.HandleFunc("GET "+indexPath, s.handleIndex)
 	mux.HandleFunc("GET "+healthPath, s.handleHealth)
@@ -350,6 +354,154 @@ func (s *server) handleWidget(w http.ResponseWriter, r *http.Request) {
 	if err := s.tmpl.Execute(w, data); err != nil {
 		log.Printf("template.Execute: %v", err)
 	}
+}
+
+// stateResponse is the unified payload returned by /api/lunch/state
+// and embedded in the widget template. The userscript and the standalone
+// widget both consume this shape; adding fields here is backwards
+// compatible.
+type stateResponse struct {
+	Status    string `json:"status"`     // NotClockedIn | ClockedIn | Eligible | OnLeave | Weekend
+	Date      string `json:"date"`       // YYYY-MM-DD evaluated in the server's local TZ
+	ClockIn   string `json:"clockIn"`    // hh:mm:ss AM/PM, "" when not clocked in
+	Target    string `json:"targetExit"` // hh:mm:ss AM/PM, "" when not clocked in
+	SavedAt   int64  `json:"savedAt"`    // unix seconds of the most recent record
+	Eligible  bool   `json:"eligible"`   // now >= clockIn + 6h45m
+	Weekend   bool   `json:"weekend"`    // Fri(off) or Sat/Sun
+	Leave     bool   `json:"leave"`      // true when the date is on leave
+	Message   string `json:"message"`    // human-readable status, ready for UI
+	UpdatedAt int64  `json:"updatedAt"`  // server time when this response was assembled
+	NowMS     int64  `json:"nowMs"`      // server now in unix ms (for client clock sync)
+}
+
+// isPathaoWeekend mirrors the off-day policy baked into the userscript.
+// Friday is a Pathao off day and is treated as a weekend so the UI
+// can short-circuit to "Weekend".
+func isPathaoWeekend(t time.Time) bool {
+	switch t.Weekday() {
+	case time.Friday, time.Saturday, time.Sunday:
+		return true
+	}
+	return false
+}
+
+// computeState derives the canonical stateResponse for the given
+// store snapshot and the moment in time the caller cares about.
+// Centralising this logic keeps /api/lunch/state, the userscript
+// poll path, and the widget HTML all perfectly aligned.
+func computeState(snap map[string]ClockIn, now time.Time) stateResponse {
+	date := now.Format("2006-01-02")
+	rec, ok := snap[date]
+
+	out := stateResponse{
+		Date:      date,
+		Message:   "Not clocked in yet today",
+		UpdatedAt: now.Unix(),
+		NowMS:     now.UnixMilli(),
+	}
+
+	if isPathaoWeekend(now) {
+		out.Status = "Weekend"
+		out.Weekend = true
+		out.Message = "Off day — enjoy!"
+		if ok {
+			out.ClockIn = rec.ClockIn
+			out.SavedAt = rec.SavedAt
+			out.Leave = rec.Leave
+		}
+		return out
+	}
+
+	if ok && rec.Leave {
+		out.Status = "OnLeave"
+		out.Leave = true
+		out.SavedAt = rec.SavedAt
+		out.Message = "Marked as on leave"
+		return out
+	}
+
+	if !ok {
+		out.Status = "NotClockedIn"
+		return out
+	}
+
+	ci, err := parseClockIn(rec.ClockIn)
+	if err != nil {
+		out.Status = "NotClockedIn"
+		out.Message = "Stored clock-in is malformed: " + err.Error()
+		return out
+	}
+	target := ci.Add(targetShift)
+	out.ClockIn = rec.ClockIn
+	out.Target = target.Format("3:04:05 PM")
+	out.SavedAt = rec.SavedAt
+
+	if now.Before(target) {
+		rem := target.Sub(now)
+		hh := int(rem / time.Hour)
+		mm := int((rem % time.Hour) / time.Minute)
+		ss := int((rem % time.Minute) / time.Second)
+		out.Status = "ClockedIn"
+		out.Message = fmt.Sprintf("%02d:%02d:%02d until lunch eligibility", hh, mm, ss)
+	} else {
+		out.Status = "Eligible"
+		out.Eligible = true
+		out.Message = "Eligible for lunch — step away!"
+	}
+	return out
+}
+
+// handleState returns the current state for `time.Now()` in the
+// server's local timezone. The Tampermonkey userscript polls this
+// every 60s and so does the Chrome new-tab page.
+func (s *server) handleState(w http.ResponseWriter, r *http.Request) {
+	snap := s.store.Snapshot()
+	resp := computeState(snap, time.Now())
+	writeJSON(w, http.StatusOK, resp)
+}
+
+// handleLeave marks the supplied date as on-leave. Body is JSON:
+//   {"date":"YYYY-MM-DD"}
+// If the date already has a clock-in record we keep it but flip
+// Leave=true so the UI can still show it in the history table.
+func (s *server) handleLeave(w http.ResponseWriter, r *http.Request) {
+	defer r.Body.Close()
+
+	if ct := r.Header.Get("Content-Type"); ct != "" &&
+		!strings.HasPrefix(ct, "application/json") {
+		http.Error(w, "Content-Type must be application/json", http.StatusUnsupportedMediaType)
+		return
+	}
+
+	var body struct {
+		Date string `json:"date"`
+	}
+	dec := json.NewDecoder(r.Body)
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&body); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid JSON: " + err.Error()})
+		return
+	}
+	if _, err := time.Parse("2006-01-02", body.Date); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "date must be YYYY-MM-DD"})
+		return
+	}
+
+	rec := ClockIn{
+		Date:    body.Date,
+		ClockIn: "12:00:00 AM", // placeholder so Store.Set accepts it
+		Leave:   true,
+	}
+	if err := s.store.Set(rec); err != nil {
+		log.Printf("store.Set(leave): %v", err)
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "persistence failure"})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":    true,
+		"date":  body.Date,
+		"leave": true,
+	})
 }
 
 // handleIndex returns a tiny landing page pointing at the widget.
