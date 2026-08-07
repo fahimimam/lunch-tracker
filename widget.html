@@ -1,0 +1,128 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Lunch Tracker</title>
+  <style>
+    :root {
+      color-scheme: dark;
+      --bg: radial-gradient(120% 90% at 0% 0%, #1b1140 0%, #060010 60%, #000 100%);
+      --card: rgba(255, 255, 255, 0.06);
+      --card-border: rgba(255, 255, 255, 0.12);
+      --accent: #7df9c2;
+      --accent-dim: #4ea88a;
+      --warn: #ffb86b;
+      --text: #f5f5fa;
+      --muted: #a0a0b0;
+    }
+    * { box-sizing: border-box; }
+    html, body { margin: 0; padding: 0; min-height: 100%; background: var(--bg); color: var(--text);
+      font-family: ui-sans-serif, system-ui, -apple-system, "SF Pro Display", Segoe UI, Roboto, sans-serif; }
+    main { display: flex; align-items: center; justify-content: center; min-height: 100vh; padding: 24px; }
+    .card { backdrop-filter: blur(22px) saturate(140%); -webkit-backdrop-filter: blur(22px) saturate(140%);
+      background: var(--card); border: 1px solid var(--card-border); border-radius: 22px;
+      padding: 28px 32px; max-width: 460px; width: 100%; box-shadow: 0 30px 80px rgba(0,0,0,0.45); }
+    h1 { font-size: 14px; letter-spacing: 0.18em; text-transform: uppercase; color: var(--muted);
+      margin: 0 0 18px; font-weight: 600; }
+    .status { font-size: 28px; line-height: 1.2; margin: 0 0 10px; font-weight: 700; }
+    .meta { font-size: 15px; color: var(--muted); margin: 0 0 22px; }
+    .pill { display: inline-flex; align-items: center; gap: 6px; padding: 4px 10px; border-radius: 999px;
+      font-size: 12px; font-weight: 600; letter-spacing: 0.04em; text-transform: uppercase; }
+    .pill.eligible  { background: rgba(125,249,194,0.16); color: var(--accent); }
+    .pill.clockedin { background: rgba(255,184,107,0.16); color: var(--warn); }
+    .pill.idle      { background: rgba(160,160,176,0.16); color: var(--muted); }
+    .pill.weekend   { background: rgba(125,249,194,0.16); color: var(--accent); }
+    .pill.leave     { background: rgba(255,184,107,0.16); color: var(--warn); }
+    button { appearance: none; border: 1px solid var(--card-border); background: rgba(255,255,255,0.05);
+      color: var(--text); padding: 10px 16px; border-radius: 12px; font: inherit; cursor: pointer;
+      transition: background .15s ease, transform .1s ease; }
+    button:hover { background: rgba(255,255,255,0.1); }
+    button:active { transform: translateY(1px); }
+    .actions { display: flex; gap: 10px; flex-wrap: wrap; }
+  </style>
+</head>
+<body>
+<main>
+  <section class="card" id="card">
+    <h1>Lunch Tracker</h1>
+    <p class="status" id="status">Loading…</p>
+    <p class="meta" id="meta">Fetching today's state.</p>
+    <div class="actions">
+      <button id="refresh" type="button">Refresh</button>
+      <button id="leave"   type="button">Mark as on Leave</button>
+    </div>
+  </section>
+</main>
+<script>
+(function () {
+  const API = "{{ .API }}";
+  const BASE = API ? API.replace(/\/$/, "") : "";
+  const STATUS_URL   = BASE + "/api/lunch/state";
+  const LEAVE_URL    = BASE + "/api/lunch/leave";
+
+  const $status = document.getElementById("status");
+  const $meta   = document.getElementById("meta");
+  const $card   = document.getElementById("card");
+
+  function pillFor(s) {
+    return {
+      NotClockedIn: "idle",
+      ClockedIn:    "clockedin",
+      Eligible:     "eligible",
+      OnLeave:      "leave",
+      Weekend:      "weekend",
+    }[s] || "idle";
+  }
+
+  function copyFor(s) {
+    return {
+      NotClockedIn: "You are not at the office yet.",
+      ClockedIn:    "Counting down to eligibility.",
+      Eligible:     "You are eligible for lunch.",
+      OnLeave:      "You're on leave today. Have a good one.",
+      Weekend:      "Hey, no Office today! Enjoy your weekend.",
+    }[s] || "—";
+  }
+
+  async function load() {
+    try {
+      const r = await fetch(STATUS_URL, { credentials: "omit", cache: "no-store" });
+      if (!r.ok) throw new Error("HTTP " + r.status);
+      const s = await r.json();
+      const pill = pillFor(s.status);
+      $card.querySelectorAll(".pill").forEach(n => n.remove());
+      const p = document.createElement("span");
+      p.className = "pill " + pill;
+      p.textContent = s.status;
+      $status.textContent = s.message || copyFor(s.status);
+      $status.appendChild(document.createTextNode(" "));
+      $status.appendChild(p);
+      $meta.textContent =
+        "Local date: " + s.date +
+        (s.clockIn ? " · Clock-in: " + s.clockIn : "") +
+        (s.weekend ? " · Weekend" : "");
+    } catch (e) {
+      $status.textContent = "Couldn't reach the API";
+      $meta.textContent = String(e);
+    }
+  }
+
+  document.getElementById("refresh").addEventListener("click", load);
+  document.getElementById("leave").addEventListener("click", async () => {
+    if (!confirm("Mark today as on leave?")) return;
+    await fetch(LEAVE_URL, {
+      method: "POST",
+      credentials: "omit",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({}),
+    });
+    load();
+  });
+
+  load();
+  setInterval(load, 60_000);
+})();
+</script>
+</body>
+</html>
