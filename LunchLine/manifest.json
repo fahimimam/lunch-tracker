@@ -1,8 +1,8 @@
 {
   "manifest_version": 3,
-  "name": "Lunch Eligibility Tracker",
+  "name": "Lunch Line",
   "version": "1.0.0",
-  "description": "Live lunch-eligibility countdown (clock-in + 6h 45m) shown as a toolbar badge and a small popup. Reads from https://<your-domain>/api/lunch/state.",
+  "description": "Live lunch-eligibility countdown (clock-in + 6h 45m) shown as a toolbar badge and a small popup.",
   "minimum_chrome_version": "120",
   "icons": {
     "16":  "icons/icon-16.png",
@@ -22,7 +22,7 @@
     "type": "module"
   },
   "action": {
-    "default_title": "Lunch Eligibility Tracker",
+    "default_title": "Lunch Line",
     "default_popup": "popup.html",
     "default_icon": {
       "16":  "icons/icon-16.png",
