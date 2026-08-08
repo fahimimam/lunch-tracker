@@ -1,1 +1,13 @@
 /node_modules
+
+# Internal developer notes — never commit.
+# This file is a personal cheat sheet for the project owner.
+# The README.md is the public, sharable doc instead.
+/DEV_README.md
+
+# Local build artifacts.
+/lunch-tracker
+/lunch-tracker.linux
+/launch-tracker
+/data/
+/*.bak

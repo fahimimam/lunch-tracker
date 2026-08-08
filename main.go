@@ -576,7 +576,35 @@ func resolveListenAddr() string {
 	return listenAddrDefault
 }
 
+// resolveLocalTZ pins the server's wall-clock to a fixed timezone so
+// "today" agrees with the user's local day even when the VPS clock is
+// UTC. Default is Asia/Dhaka (matches Pathao's BD office hours); can
+// be overridden with LUNCH_TZ for deployments in other regions.
+//
+// Without this, `now.Format("2006-01-02")` uses the *server's* local
+// TZ (often UTC on a VPS), so around 18:00-00:00 UTC the date and
+// weekend/day-of-week seen by the API silently disagree with what the
+// user in BD experiences.
+func resolveLocalTZ() *time.Location {
+	if v := os.Getenv("LUNCH_TZ"); v != "" {
+		if loc, err := time.LoadLocation(v); err == nil {
+			return loc
+		}
+		log.Printf("LUNCH_TZ=%q could not be loaded; falling back to Asia/Dhaka", v)
+	}
+	loc, err := time.LoadLocation("Asia/Dhaka")
+	if err != nil {
+		log.Printf("Asia/Dhaka unavailable; using UTC (this may cause date rollover bugs)")
+		return time.UTC
+	}
+	return loc
+}
+
 func main() {
+	loc := resolveLocalTZ()
+	time.Local = loc
+	log.Printf("using timezone %s", loc)
+
 	store, err := NewStore(dataFile)
 	if err != nil {
 		log.Fatalf("init store: %v", err)

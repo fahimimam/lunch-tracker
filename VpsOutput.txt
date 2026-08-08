@@ -1,0 +1,15 @@
+❯ curl -s https://<your-domain>/api/lunch/state | jq .
+{
+  "status": "Weekend",
+  "date": "2026-08-08",
+  "clockIn": "",
+  "targetExit": "",
+  "targetMs": 0,
+  "savedAt": 0,
+  "eligible": false,
+  "weekend": true,
+  "leave": false,
+  "message": "Off day — enjoy!",
+  "updatedAt": 1786215721,
+  "nowMs": 1786215721494
+}

@@ -1,3 +1,10 @@
+#Build Binary of the project
+# GOOS=linux / GOARCH=amd64 cross-compiles from macOS or Windows hosts.
+# On a Linux build host you can drop the env vars and just run `go build`.
+GOOS=linux GOARCH=amd64 go build -ldflags="-s -w" -trimpath -o lunch-tracker.linux main.go
+# Sanity-check the output is actually a Linux ELF (catches forgetting the env vars).
+file lunch-tracker.linux
+
 # 1. Upload the new binary
 scp ~/go/src/github.com/<your-name>/lunch-tracker/lunch-tracker.linux \
     <vps-user>@<vps-ip-or-host>:/tmp/lunch-tracker.linux.new
