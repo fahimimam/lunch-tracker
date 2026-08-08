@@ -59,6 +59,78 @@
   const OBSERVER_DEBOUNCE_MS = 400;
   const SYNC_DEBOUNCE_MS     = 1500;
 
+  // CSS is hoisted out of createSection() so the styling is easy to
+  // scan and tweak without reading the function that injects it.
+  const SECTION_CSS = `
+    #${SECTION_ID} {
+      position: relative;
+      z-index: 2147483000;
+      max-width: 960px;
+      margin: 32px auto 24px;
+      padding: 20px 24px;
+      font-family: ui-sans-serif, system-ui, -apple-system, "SF Pro Display",
+                   "Segoe UI", Roboto, sans-serif;
+      font-size: 15px;
+      line-height: 1.5;
+      color: inherit;
+      border-top: 1px solid rgba(127, 127, 150, 0.25);
+      border-radius: 0;
+    }
+    #${SECTION_ID} h2 {
+      margin: 0 0 8px;
+      font-size: 13px;
+      font-weight: 600;
+      letter-spacing: 0.16em;
+      text-transform: uppercase;
+      color: rgba(110, 110, 130, 0.95);
+    }
+    #${SECTION_ID} [data-lunch-status] {
+      margin: 0 0 4px;
+      font-size: 18px;
+      font-weight: 600;
+    }
+    #${SECTION_ID} [data-lunch-meta] {
+      margin: 0;
+      font-size: 14px;
+      opacity: 0.78;
+    }
+    #${SECTION_ID} [data-lunch-actions] {
+      margin-top: 12px;
+    }
+    #${SECTION_ID} [data-lunch-actions] button {
+      appearance: none;
+      border: 1px solid rgba(127, 127, 150, 0.45);
+      background: transparent;
+      color: inherit;
+      font: inherit;
+      font-size: 13px;
+      font-weight: 600;
+      padding: 6px 14px;
+      border-radius: 8px;
+      cursor: pointer;
+      transition: background 140ms ease;
+    }
+    #${SECTION_ID} [data-lunch-actions] button:hover {
+      background: rgba(127, 127, 150, 0.12);
+    }
+    #${SECTION_ID} .pill {
+      display: inline-block;
+      padding: 1px 8px;
+      margin-left: 8px;
+      border-radius: 999px;
+      font-size: 12px;
+      font-weight: 600;
+      letter-spacing: 0.04em;
+      text-transform: uppercase;
+      vertical-align: middle;
+    }
+    #${SECTION_ID} .pill.eligible  { background: rgba(125,249,194,0.18); color: #1f7a55; }
+    #${SECTION_ID} .pill.clockedin { background: rgba(255,184,107,0.18); color: #8a4a14; }
+    #${SECTION_ID} .pill.weekend   { background: rgba(160,132,232,0.22); color: #4a3a8a; }
+    #${SECTION_ID} .pill.leave     { background: rgba(244,114,182,0.22); color: #8a2c66; }
+    #${SECTION_ID} .pill.idle      { background: rgba(160,160,180,0.18); color: #4a4a5a; }
+  `;
+
   // ---------------------------------------------------------------------
   // Mode selection
   // ---------------------------------------------------------------------
@@ -217,75 +289,7 @@
     // -----------------------------------------------------------------
     function createSection() {
       if (sectionEl && document.body.contains(sectionEl)) return sectionEl;
-      GM_addStyle(`
-        #${SECTION_ID} {
-          position: relative;
-          z-index: 2147483000;
-          max-width: 960px;
-          margin: 32px auto 24px;
-          padding: 20px 24px;
-          font-family: ui-sans-serif, system-ui, -apple-system, "SF Pro Display",
-                       "Segoe UI", Roboto, sans-serif;
-          font-size: 15px;
-          line-height: 1.5;
-          color: inherit;
-          border-top: 1px solid rgba(127, 127, 150, 0.25);
-          border-radius: 0;
-        }
-        #${SECTION_ID} h2 {
-          margin: 0 0 8px;
-          font-size: 13px;
-          font-weight: 600;
-          letter-spacing: 0.16em;
-          text-transform: uppercase;
-          color: rgba(110, 110, 130, 0.95);
-        }
-        #${SECTION_ID} [data-lunch-status] {
-          margin: 0 0 4px;
-          font-size: 18px;
-          font-weight: 600;
-        }
-        #${SECTION_ID} [data-lunch-meta] {
-          margin: 0;
-          font-size: 14px;
-          opacity: 0.78;
-        }
-        #${SECTION_ID} [data-lunch-actions] {
-          margin-top: 12px;
-        }
-        #${SECTION_ID} [data-lunch-actions] button {
-          appearance: none;
-          border: 1px solid rgba(127, 127, 150, 0.45);
-          background: transparent;
-          color: inherit;
-          font: inherit;
-          font-size: 13px;
-          font-weight: 600;
-          padding: 6px 14px;
-          border-radius: 8px;
-          cursor: pointer;
-          transition: background 140ms ease;
-        }
-        #${SECTION_ID} [data-lunch-actions] button:hover {
-          background: rgba(127, 127, 150, 0.12);
-        }
-        #${SECTION_ID} .pill {
-          display: inline-block;
-          padding: 1px 8px;
-          margin-left: 8px;
-          border-radius: 999px;
-          font-size: 12px;
-          font-weight: 600;
-          letter-spacing: 0.04em;
-          text-transform: uppercase;
-          vertical-align: middle;
-        }
-        #${SECTION_ID} .pill.eligible  { background: rgba(125,249,194,0.18); color: #1f7a55; }
-        #${SECTION_ID} .pill.clockedin { background: rgba(255,184,107,0.18); color: #8a4a14; }
-        #${SECTION_ID} .pill.weekend   { background: rgba(160,132,232,0.22); color: #4a3a8a; }
-        #${SECTION_ID} .pill.leave     { background: rgba(244,114,182,0.22); color: #8a2c66; }
-        #${SECTION_ID} .pill.idle      { background: rgba(160,160,180,0.18); color: #4a4a5a; }
-      `);
+      GM_addStyle(SECTION_CSS);
       sectionEl = document.createElement('section');
       sectionEl.id = SECTION_ID;
       sectionEl.innerHTML = `
@@ -335,13 +339,13 @@
       currentVariant = 'onLeave';
       setStatus('On leave — enjoy your day off', { kind: 'leave', label: 'On Leave' });
       setMeta('You marked today as a leave day.');
-      renderClearLeaveButton();
+      renderLeaveButton(true);
     }
     function renderNotAtOffice() {
       currentVariant = 'notAtOffice';
       setStatus('Not at office yet', { kind: 'idle', label: 'Not clocked in' });
       setMeta('Clock in on Pathao HRMS to start the lunch countdown, or mark today as leave.');
-      renderMarkLeaveButton();
+      renderLeaveButton(false);
     }
     function renderCountdown(clockInDate) {
       currentVariant = 'countdown';
@@ -354,33 +358,29 @@
       } else {
         setStatus('Counting down', { kind: 'clockedin', label: 'Clocked In' });
         setMeta(`Clocked in ${elapsed} ago · eligible in ${remaining}`);
-        renderMarkLeaveButton();
+        renderLeaveButton(false);
       }
     }
 
-    function renderMarkLeaveButton() {
+    // renderLeaveButton(clear) renders the appropriate leave-toggle
+// button: clear=false shows "Mark on leave", clear=true shows
+// "Clear leave". The two paths were previously split into two
+// near-identical functions; the only thing that differs is the
+// label, the confirmation prompt, and the value of `clear` passed
+// to postLeave (which inverts to become the body's `leave` field).
+function renderLeaveButton(clear) {
       const sec = createSection();
       clearActions();
       const wrap = sec.querySelector('[data-lunch-actions]');
       const btn = document.createElement('button');
       btn.type = 'button';
-      btn.textContent = 'Mark on leave';
+      btn.textContent = clear ? 'Clear leave' : 'Mark on leave';
+      const prompt = clear
+        ? 'Clear leave for today?'
+        : 'Mark today as a leave day?';
       btn.addEventListener('click', function () {
-        if (!confirm('Mark today as a leave day?')) return;
-        postLeave(todayKey(), false);
-      });
-      wrap.appendChild(btn);
-    }
-    function renderClearLeaveButton() {
-      const sec = createSection();
-      clearActions();
-      const wrap = sec.querySelector('[data-lunch-actions]');
-      const btn = document.createElement('button');
-      btn.type = 'button';
-      btn.textContent = 'Clear leave';
-      btn.addEventListener('click', function () {
-        if (!confirm('Clear leave for today?')) return;
-        postLeave(todayKey(), true);
+        if (!confirm(prompt)) return;
+        postLeave(todayKey(), clear);
       });
       wrap.appendChild(btn);
     }

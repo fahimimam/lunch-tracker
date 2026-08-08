@@ -1,13 +1,33 @@
-/node_modules
+# Dependencies
+/node_modules/
 
-# Internal developer notes — never commit.
-# This file is a personal cheat sheet for the project owner.
-# The README.md is the public, sharable doc instead.
+# Internal developer notes — never commit. README.md is the public doc.
 /DEV_README.md
+/REFACTORING.md
 
-# Local build artifacts.
+# Build artifacts
 /lunch-tracker
 /lunch-tracker.linux
-/launch-tracker
 /data/
+/widget.go.tmpl.bak
+
+# Backups and old versions
 /*.bak
+*.user.js.bak
+
+# Editor / OS noise
+.DS_Store
+*.swp
+.idea/
+.vscode/
+
+# Go test coverage
+*.coverprofile
+coverage.txt
+
+# Logs
+*.log
+
+# Local env overrides
+.env
+.env.local

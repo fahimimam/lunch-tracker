@@ -128,3 +128,26 @@ func TestProductionHotPath(t *testing.T) {
 		t.Errorf("BD hot path: expected 2026-08-09, got %s", s.Date)
 	}
 }
+
+// Verify that computeState correctly transitions out of OnLeave when
+// the stored record has Leave=false. Regression test for the bug
+// where handleLeave ignored the body's "leave" field and always
+// stored Leave=true.
+func TestOnLeaveTransition(t *testing.T) {
+	wednesday := time.Date(2026, 8, 12, 10, 0, 0, 0, time.UTC)
+	date := wednesday.Format("2006-01-02")
+
+	withLeave := map[string]ClockIn{
+		date: {Date: date, ClockIn: "12:00:00 AM", Leave: true},
+	}
+	withoutLeave := map[string]ClockIn{
+		date: {Date: date, ClockIn: "12:00:00 AM", Leave: false},
+	}
+
+	if s := computeState(withLeave, wednesday); s.Status != "OnLeave" {
+		t.Errorf("with Leave=true: expected OnLeave, got %s", s.Status)
+	}
+	if s := computeState(withoutLeave, wednesday); s.Status == "OnLeave" {
+		t.Errorf("with Leave=false: still OnLeave (regression): %+v", s)
+	}
+}

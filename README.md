@@ -33,12 +33,16 @@ Go backend hosted on a VPS behind Nginx.
 | File | Purpose |
 | ---- | ------- |
 | `main.go` | Stdlib-only Go HTTP server, listens on `:5000`, persists to `data.json`. Single source of truth for the lunch-eligibility state machine. |
-| `state_test.go` | Unit tests for `computeState`, weekend detection, timezone resolution. Run with `go test ./...`. |
+| `widget.go` | Loads the embedded widget template via `//go:embed`. |
+| `widget.go.tmpl` | The widget's HTML + CSS + JS, embedded into the binary. Edit this rather than `main.go` for UI tweaks. |
+| `state_test.go` | Unit tests for `computeState`, weekend detection, timezone resolution, leave transitions. |
+| `cors_test.go` | Unit tests for the CORS pattern matcher. |
 | `lunch-tracker.user.js` | Tampermonkey script that watches `<h6>Checked In</h6>`, renders an inline **section** at the bottom of the HRMS body, and POSTs to the backend. |
 | `data.json` | Created at runtime, contains one record per `YYYY-MM-DD`. Atomic writes via tmp + rename. |
+| `Makefile` | Wraps the common dev workflows (`make test`, `make linux`, `make ship`, …). |
 | `nginx.conf.example` | Reference Nginx server block to expose `/api/lunch`. |
-| `widget.html` | Local copy of the widget template, handy for offline UI tweaks. |
-| `shipLunchTracker.txt` | Cross-compile + ship script for the VPS (macOS-friendly). |
+| `widget.html` | Stale local copy of an older widget; kept for offline reference. Use `widget.go.tmpl` instead. |
+| `shipLunchTracker.txt` | Original hand-rolled ship recipe. Use `make ship` instead. |
 | `go.mod` | Module declaration, no external deps. |
 | `package.json` | Node tooling for jsdom-based userscript tests (kept around, optional). |
 
@@ -338,6 +342,21 @@ to surface problems.
   own clock-in time and date.
 
 ## Local development
+
+A `Makefile` wraps the common workflows:
+
+```bash
+make test       # run all Go tests
+make vet        # run go vet
+make run        # run the backend locally on :5000
+make build      # build for the host platform
+make linux      # cross-compile to Linux amd64
+make ship       # upload + restart on the VPS (prints the commands)
+make clean      # remove build artifacts
+make all        # vet + test + linux
+```
+
+Or by hand:
 
 ```bash
 # Run the backend
