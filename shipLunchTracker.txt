@@ -1,0 +1,22 @@
+# 1. Upload the new binary
+scp ~/go/src/github.com/<your-name>/lunch-tracker/lunch-tracker.linux \
+    <vps-user>@<vps-ip-or-host>:/tmp/lunch-tracker.linux.new
+
+# 2. SSH in
+ssh <your-domain>
+
+# 3. Install + restart
+sudo install -m 0755 /tmp/lunch-tracker.linux.new /usr/local/bin/lunch-tracker
+sudo systemctl restart lunch-tracker.service
+sudo systemctl status lunch-tracker.service --no-pager
+
+# 4. Verify the four contracts
+curl -s https://<your-domain>/api/lunch/state | jq .
+curl -sI https://<your-domain>/api/lunch/widget | head -1
+curl -s -X OPTIONS https://<your-domain>/api/lunch/state \
+     -H 'Origin: https://www.google.com' \
+     -H 'Access-Control-Request-Method: GET' -I | grep -i access-control
+curl -s https://<your-domain>/healthz | jq .
+
+# 5. Cleanup
+rm /tmp/lunch-tracker.linux.new

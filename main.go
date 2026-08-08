@@ -461,7 +461,9 @@ func (s *server) handleState(w http.ResponseWriter, r *http.Request) {
 }
 
 // handleLeave marks the supplied date as on-leave. Body is JSON:
-//   {"date":"YYYY-MM-DD"}
+//
+//	{"date":"YYYY-MM-DD"}
+//
 // If the date already has a clock-in record we keep it but flip
 // Leave=true so the UI can still show it in the history table.
 func (s *server) handleLeave(w http.ResponseWriter, r *http.Request) {
