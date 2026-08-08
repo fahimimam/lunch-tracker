@@ -181,9 +181,12 @@ func (s *Store) flushLocked() error {
 // Domain logic
 // ---------------------------------------------------------------------------
 
-// parseClockIn accepts "h:mm:ss AM/PM" or "hh:mm:ss AM/PM" as it
-// appears on the Pathao "Checked In" label.
-func parseClockIn(s string) (time.Time, error) {
+// parseClockInAt accepts "h:mm:ss AM/PM" or "hh:mm:ss AM/PM" as it
+// appears on the Pathao "Checked In" label. The date portion of the
+// returned time.Time is taken from `now` so callers can compute
+// historical target times for past records without the function
+// silently defaulting to today.
+func parseClockInAt(s string, now time.Time) (time.Time, error) {
 	s = strings.TrimSpace(s)
 	layouts := []string{
 		"3:04:05 PM",
@@ -191,7 +194,6 @@ func parseClockIn(s string) (time.Time, error) {
 		"3:04:05 pm",
 		"03:04:05 pm",
 	}
-	now := time.Now()
 	for _, layout := range layouts {
 		if t, err := time.ParseInLocation(layout, s, now.Location()); err == nil {
 			return time.Date(now.Year(), now.Month(), now.Day(),
@@ -199,6 +201,30 @@ func parseClockIn(s string) (time.Time, error) {
 		}
 	}
 	return time.Time{}, fmt.Errorf("unrecognised clock-in format: %q", s)
+}
+
+// parseClockIn is the production wrapper that always uses time.Now()
+// as the date anchor. Kept for handleClockIn which receives a fresh
+// clock-in for today's date.
+func parseClockIn(s string) (time.Time, error) {
+	return parseClockInAt(s, time.Now())
+}
+
+// targetExitFor returns the rendered target-exit string for a clock-in
+// record, or "" if the clock-in can't be parsed. Used by the widget's
+// history table so the per-row target is computed server-side (avoids
+// duplicating the parse logic in the page's JS).
+func targetExitFor(rec ClockIn) string {
+	// Anchor the clock-in to the record's date so the target row is
+	// computed in the record's day, not today. parseClockInAt uses
+	// the supplied date's location which is fine -- we only need the
+	// hour/minute/second to add 6h45m.
+	anchor, _ := time.Parse("2006-01-02", rec.Date)
+	ci, err := parseClockInAt(rec.ClockIn, anchor)
+	if err != nil {
+		return ""
+	}
+	return ci.Add(targetShift).Format("3:04:05 PM")
 }
 
 // ---------------------------------------------------------------------------
@@ -211,9 +237,12 @@ type server struct {
 }
 
 func newServer(store *Store) *server {
+	funcs := template.FuncMap{
+		"targetExitFor": targetExitFor,
+	}
 	return &server{
 		store: store,
-		tmpl:  template.Must(template.New("widget").Parse(widgetHTML)),
+		tmpl:  template.Must(template.New("widget").Funcs(funcs).Parse(widgetHTML)),
 	}
 }
 
@@ -322,32 +351,19 @@ func (s *server) handleClockIn(w http.ResponseWriter, r *http.Request) {
 }
 
 // handleWidget renders the dark-mode glassmorphism countdown page.
+// The active state is always "today" (server local TZ), not the
+// most-recently-saved record -- this matches the userscript's
+// behaviour and prevents the widget from getting stuck on yesterday's
+// data when the user opens it after midnight on a weekend.
 func (s *server) handleWidget(w http.ResponseWriter, r *http.Request) {
+	now := time.Now()
 	snap := s.store.Snapshot()
+
 	data := widgetData{
-		GeneratedAt: time.Now().Format(time.RFC3339),
+		GeneratedAt: now.Format(time.RFC3339),
+		State:       computeState(snap, now),
 		Records:     snap,
 	}
-
-	// Mark the most recent record as "active" so the front-end can
-	// highlight it without re-deriving time logic.
-	bestKey, bestRec := "", ClockIn{}
-	for k, v := range snap {
-		if v.SavedAt > bestRec.SavedAt {
-			bestKey, bestRec = k, v
-		}
-	}
-	data.ActiveKey = bestKey
-	data.Active = bestRec
-
-	// ActiveDateJS / ActiveClockInJS carry the raw string values
-	// (no surrounding JSON quotes). html/template detects the JS
-	// expression context and adds the surrounding quotes + escapes
-	// any inner special characters for us. Previously these were
-	// pre-quoted via json.Marshal which produced the literal text
-	// "\"2026-08-06\"" after the template escaped the inner quotes.
-	data.ActiveDateJS = bestRec.Date
-	data.ActiveClockInJS = bestRec.ClockIn
 
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	w.Header().Set("Cache-Control", "no-store")
@@ -365,9 +381,10 @@ type stateResponse struct {
 	Date      string `json:"date"`       // YYYY-MM-DD evaluated in the server's local TZ
 	ClockIn   string `json:"clockIn"`    // hh:mm:ss AM/PM, "" when not clocked in
 	Target    string `json:"targetExit"` // hh:mm:ss AM/PM, "" when not clocked in
+	TargetMS  int64  `json:"targetMs"`   // unix ms of clockIn + 6h45m; 0 when no clock-in
 	SavedAt   int64  `json:"savedAt"`    // unix seconds of the most recent record
 	Eligible  bool   `json:"eligible"`   // now >= clockIn + 6h45m
-	Weekend   bool   `json:"weekend"`    // Fri(off) or Sat/Sun
+	Weekend   bool   `json:"weekend"`    // Fri(off) or Sat); Sun is a workday
 	Leave     bool   `json:"leave"`      // true when the date is on leave
 	Message   string `json:"message"`    // human-readable status, ready for UI
 	UpdatedAt int64  `json:"updatedAt"`  // server time when this response was assembled
@@ -375,11 +392,10 @@ type stateResponse struct {
 }
 
 // isPathaoWeekend mirrors the off-day policy baked into the userscript.
-// Friday is a Pathao off day and is treated as a weekend so the UI
-// can short-circuit to "Weekend".
+// Pathao off days are Friday and Saturday; Sunday is a regular workday.
 func isPathaoWeekend(t time.Time) bool {
 	switch t.Weekday() {
-	case time.Friday, time.Saturday, time.Sunday:
+	case time.Friday, time.Saturday:
 		return true
 	}
 	return false
@@ -425,7 +441,7 @@ func computeState(snap map[string]ClockIn, now time.Time) stateResponse {
 		return out
 	}
 
-	ci, err := parseClockIn(rec.ClockIn)
+	ci, err := parseClockInAt(rec.ClockIn, now)
 	if err != nil {
 		out.Status = "NotClockedIn"
 		out.Message = "Stored clock-in is malformed: " + err.Error()
@@ -434,6 +450,7 @@ func computeState(snap map[string]ClockIn, now time.Time) stateResponse {
 	target := ci.Add(targetShift)
 	out.ClockIn = rec.ClockIn
 	out.Target = target.Format("3:04:05 PM")
+	out.TargetMS = target.UnixMilli()
 	out.SavedAt = rec.SavedAt
 
 	if now.Before(target) {
@@ -534,15 +551,14 @@ func writeJSON(w http.ResponseWriter, status int, body any) {
 }
 
 // widgetData is the template payload passed to the HTML renderer.
-// ActiveDateJS / ActiveClockInJS carry raw strings; the template
-// applies JS-context escaping and adds the surrounding quotes.
+// State is the canonical stateResponse for the current moment (today,
+// in the server's local timezone); the template renders the right
+// variant based on State.Status. Records carries the full history so
+// the audit table at the bottom still has data to display.
 type widgetData struct {
-	GeneratedAt     string
-	Records         map[string]ClockIn
-	ActiveKey       string
-	Active          ClockIn
-	ActiveDateJS    string
-	ActiveClockInJS string
+	GeneratedAt string
+	State       stateResponse
+	Records     map[string]ClockIn
 }
 
 // ---------------------------------------------------------------------------
@@ -587,16 +603,17 @@ func main() {
 // ---------------------------------------------------------------------------
 // Widget template
 //
-// A self-contained, dark-mode glassmorphism page. The HTML embeds a
-// small JS runtime that:
-//   1. parses the .Active.ClockIn string + adds 6h45m to get the
-//      target exit time
-//   2. ticks a HH:MM:SS countdown every second
-//   3. switches the status pill to "Eligible for Lunch" once the
-//      threshold has passed
+// A self-contained, dark-mode glassmorphism page. Server-side rendering
+// chooses one of five variants (Weekend / OnLeave / NotClockedIn /
+// ClockedIn / Eligible) based on .State.Status, mirroring the
+// userscript exactly. The embedded JS handles:
+//   1. live countdown tick when Status == "ClockedIn"
+//   2. eligible-now switch when the threshold is crossed
+//   3. leave toggle button (POSTs /api/lunch/leave and reloads)
+//   4. midnight auto-reload so the page refreshes at local 00:00
 //
-// The initial snapshot of every persisted record is also rendered as
-// a table at the bottom so the operator can audit history at a glance.
+// The history table at the bottom still renders every persisted
+// record for auditing.
 // ---------------------------------------------------------------------------
 
 const widgetHTML = `<!doctype html>
@@ -716,39 +733,80 @@ const widgetHTML = `<!doctype html>
     color: var(--warn);
     font-size: 13px;
   }
+  .actions {
+    margin-top: 18px;
+    display: flex;
+    justify-content: center;
+    gap: 10px;
+    flex-wrap: wrap;
+  }
+  .btn {
+    appearance: none;
+    border: 1px solid rgba(255, 255, 255, 0.12);
+    background: rgba(255, 255, 255, 0.05);
+    color: var(--fg);
+    font: inherit;
+    font-size: 13px;
+    font-weight: 600;
+    padding: 9px 16px;
+    border-radius: 12px;
+    cursor: pointer;
+    transition: background .15s ease, transform .1s ease;
+  }
+  .btn:hover  { background: rgba(255, 255, 255, 0.12); }
+  .btn:active { transform: translateY(1px); }
+  .btn.danger { border-color: rgba(245, 158, 11, .35); color: var(--warn); }
+  .btn:disabled { opacity: 0.5; cursor: not-allowed; }
 </style>
 </head>
 <body>
   <main class="glass" id="card">
     <h1>Lunch Eligibility</h1>
-    <h2 id="dateLabel">Loading...</h2>
+    <h2 id="dateLabel">{{.State.Date}}</h2>
 
+    {{if or (eq .State.Status "ClockedIn") (eq .State.Status "Eligible")}}
     <div class="row">
       <span class="label">Clock In</span>
-      <span class="value" id="clockIn">--:--:-- --</span>
+      <span class="value" id="clockIn">{{.State.ClockIn}}</span>
     </div>
     <div class="row">
       <span class="label">Target Exit</span>
-      <span class="value" id="targetExit">--:--:-- --</span>
+      <span class="value" id="targetExit">{{.State.Target}}</span>
     </div>
-
-    <div class="countdown" id="countdown">--:--:--</div>
+    <div class="countdown" id="countdown"
+         data-target-ms="{{.State.TargetMS}}">--:--:--</div>
+    {{else}}
+    <div class="countdown" id="countdown"
+         style="font-size: 28px; opacity: 0.65;">{{.State.Message}}</div>
+    {{end}}
 
     <div style="text-align:center;">
-      <span class="pill" id="statusPill">Waiting for clock-in...</span>
+      <span class="pill status-{{.State.Status}}" id="statusPill"
+            data-status="{{.State.Status}}"
+            data-leave="{{if .State.Leave}}true{{else}}false{{end}}">{{.State.Message}}</span>
     </div>
+
+    {{if not .State.Weekend}}
+    <div class="actions">
+      <button class="btn{{if .State.Leave}} danger{{end}}" id="leaveBtn"
+              data-action="{{if .State.Leave}}clear{{else}}mark{{end}}">
+        {{if .State.Leave}}Clear leave{{else}}Mark on leave{{end}}
+      </button>
+    </div>
+    {{end}}
 
     <div class="footer">Generated {{.GeneratedAt}}</div>
 
     {{if .Records}}
     <table>
-      <thead><tr><th>Date</th><th>Clock In</th><th>Target Exit</th><th>Saved</th></tr></thead>
+      <thead><tr><th>Date</th><th>Clock In</th><th>Target Exit</th><th>Leave</th><th>Saved</th></tr></thead>
       <tbody>
       {{range $date, $rec := .Records}}
-        <tr>
-          <td>{{$date}}{{if eq $date $.ActiveKey}} &check;{{end}}</td>
+        <tr{{if eq $date $.State.Date}} style="background: rgba(34,211,238,.06);"{{end}}>
+          <td>{{$date}}{{if eq $date $.State.Date}} &check;{{end}}</td>
           <td class="num">{{$rec.ClockIn}}</td>
-          <td class="num" data-target="{{$date}}">...</td>
+          <td class="num">{{targetExitFor $rec}}</td>
+          <td class="num">{{if $rec.Leave}}<span style="color:var(--warn);">on leave</span>{{else}}-{{end}}</td>
           <td class="num">{{$rec.SavedAt}}</td>
         </tr>
       {{end}}
@@ -763,97 +821,98 @@ const widgetHTML = `<!doctype html>
 (function () {
   'use strict';
 
-  // ---- Active record supplied by the server -----------------------------
-  // .ActiveDateJS / .ActiveClockInJS are passed as plain strings; the
-  // html/template JS context adds the surrounding double quotes and
-  // escapes any inner special characters. The JS literal below is
-  // therefore valid even for oddball input like "She said \"hi\"".
-  var active = {
-    date:    {{.ActiveDateJS}},
-    clockIn: {{.ActiveClockInJS}}
-  };
-  // -----------------------------------------------------------------------
+  var countdownEl = document.getElementById('countdown');
+  var statusEl    = document.getElementById('statusPill');
+  var leaveBtn    = document.getElementById('leaveBtn');
 
-  var dateLabel    = document.getElementById('dateLabel');
-  var clockInEl    = document.getElementById('clockIn');
-  var targetEl     = document.getElementById('targetExit');
-  var countdownEl  = document.getElementById('countdown');
-  var statusEl     = document.getElementById('statusPill');
-
-  var TARGET_MS = (6 * 60 + 45) * 60 * 1000;
+  var status = statusEl ? statusEl.getAttribute('data-status') : '';
+  var targetMs = countdownEl ? parseInt(countdownEl.getAttribute('data-target-ms') || '0', 10) : 0;
 
   function pad(n) { return String(n).padStart(2, '0'); }
-  function fmt12h(d) {
-    if (!d || isNaN(d.getTime())) return '--:--:-- --';
-    try {
-      return d.toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: true });
-    } catch (e) { return '--:--:-- --'; }
-  }
   function fmtDuration(ms) {
     if (ms < 0) ms = 0;
     var s = Math.floor(ms / 1000);
     return pad(Math.floor(s / 3600)) + ':' + pad(Math.floor((s % 3600) / 60)) + ':' + pad(s % 60);
   }
-  function parseClockIn(s) {
-    if (!s) return null;
-    var m = String(s).trim().match(/^(\d{1,2}):(\d{2}):(\d{2})\s*(AM|PM)$/i);
-    if (!m) return null;
-    var hh = parseInt(m[1], 10), mm = parseInt(m[2], 10), ss = parseInt(m[3], 10), mer = m[4].toUpperCase();
-    if (isNaN(hh) || isNaN(mm) || isNaN(ss) || hh < 1 || hh > 12) return null;
-    if (mer === 'PM' && hh !== 12) hh += 12;
-    if (mer === 'AM' && hh === 12) hh = 0;
-    var now = new Date();
-    return new Date(now.getFullYear(), now.getMonth(), now.getDate(), hh, mm, ss, 0);
-  }
 
-  var clockIn  = parseClockIn(active.clockIn);
-  var target   = clockIn ? new Date(clockIn.getTime() + TARGET_MS) : null;
-
-  if (!clockIn) {
-    dateLabel.textContent = 'No data';
-    statusEl.textContent  = 'Waiting for clock-in data...';
-  } else {
-    dateLabel.textContent = active.date || 'Today';
-    clockInEl.textContent = fmt12h(clockIn);
-    targetEl.textContent  = fmt12h(target);
-  }
-
+  // ---- Live countdown tick (only when we have a clock-in target) ------
+  var tickHandle = null;
   function tick() {
-    if (!clockIn) return;
-    var now     = new Date();
-    var remain  = target.getTime() - now.getTime();
-    countdownEl.textContent = fmtDuration(remain);
-    statusEl.classList.remove('eligible', 'passed', 'now');
-    if (remain <= 0) {
-      var passedFor = Math.abs(remain);
-      statusEl.textContent = 'Eligible - ' + fmtDuration(passedFor) + ' past target';
-      statusEl.classList.add('eligible');
-    } else if (remain <= 5 * 60 * 1000) {
-      statusEl.textContent = 'Less than 5 minutes to go';
-      statusEl.classList.add('now');
-    } else {
-      statusEl.textContent = 'Keep working - ' + fmtDuration(remain) + ' remaining';
+    if (!targetMs) return;
+    var remain = targetMs - Date.now();
+    if (countdownEl) countdownEl.textContent = fmtDuration(remain);
+    if (statusEl) {
+      statusEl.classList.remove('eligible', 'passed', 'now');
+      if (remain <= 0) {
+        var passedFor = Math.abs(remain);
+        statusEl.textContent = 'Eligible - ' + fmtDuration(passedFor) + ' past target';
+        statusEl.classList.add('eligible');
+      } else if (remain <= 5 * 60 * 1000) {
+        statusEl.textContent = 'Less than 5 minutes to go';
+        statusEl.classList.add('now');
+      } else {
+        statusEl.textContent = 'Keep working - ' + fmtDuration(remain) + ' remaining';
+      }
     }
   }
-
-  // ---- Per-row target computation ---------------------------------------
-  var targetCells = document.querySelectorAll('td[data-target]');
-  targetCells.forEach(function (cell) {
-    var row = cell.closest('tr');
-    if (!row) return;
-    var clockCell = row.querySelectorAll('td')[1];
-    if (!clockCell) return;
-    var ci = parseClockIn(clockCell.textContent);
-    cell.textContent = ci ? fmt12h(new Date(ci.getTime() + TARGET_MS)) : '-';
-  });
-
-  if (clockIn) {
+  if (status === 'ClockedIn' && targetMs > 0) {
     tick();
     setInterval(tick, 1000);
+  } else if (status === 'Eligible' && targetMs > 0) {
+    // One-shot render -- no need to tick once already eligible.
+    tick();
   }
 
-  // Refresh the whole page once an hour to pick up server-side updates.
-  setTimeout(function () { location.reload(); }, 60 * 60 * 1000);
+  // ---- Per-row target computation is done server-side (targetExitFor)
+  // so the history table renders fully on first paint with no flicker.
+
+  // ---- Leave toggle ----------------------------------------------------
+  if (leaveBtn) {
+    leaveBtn.addEventListener('click', function () {
+      var action = leaveBtn.getAttribute('data-action') || 'mark';
+      if (action === 'clear') {
+        if (!window.confirm('Clear leave for today?')) return;
+      } else {
+        if (!window.confirm('Mark today as a leave day?')) return;
+      }
+      leaveBtn.disabled = true;
+      var originalText = leaveBtn.textContent;
+      leaveBtn.textContent = action === 'clear' ? 'Clearing...' : 'Marking...';
+      fetch('/api/lunch/leave', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ date: '{{.State.Date}}' })
+      }).then(function (resp) {
+        if (resp.ok) {
+          window.location.reload();
+        } else {
+          leaveBtn.disabled = false;
+          leaveBtn.textContent = originalText;
+          window.alert('Could not update leave state (HTTP ' + resp.status + ').');
+        }
+      }).catch(function (err) {
+        leaveBtn.disabled = false;
+        leaveBtn.textContent = originalText;
+        window.alert('Network error: ' + err.message);
+      });
+    });
+  }
+
+  // ---- Midnight auto-reload -------------------------------------------
+  // The widget always shows "today". When local midnight passes the
+  // server-side render becomes stale (different date, possibly a
+  // weekend), so we reload shortly after 00:00 local time. Mirror of
+  // the userscript's scheduleMidnightReset() to keep the two surfaces
+  // in sync.
+  function msUntilNextMidnight() {
+    var now = new Date();
+    var next = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1, 0, 0, 5, 0);
+    return next.getTime() - now.getTime();
+  }
+  function scheduleMidnightReset() {
+    setTimeout(function () { window.location.reload(); }, msUntilNextMidnight());
+  }
+  scheduleMidnightReset();
 })();
 </script>
 </body>

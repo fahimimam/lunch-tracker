@@ -1,16 +1,17 @@
 // ==UserScript==
-// @name         HRMS Lunch Eligibility Tracker (Inline + Sync + New Tab)
+// @name         HRMS Lunch Eligibility Tracker (Inline Section)
 // @namespace    hrms.lunch.tracker
-// @version      3.2.0
-// @description  Inline lunch card on Pathao HRMS, silent cloud sync, AND a glassmorphism widget pinned to Chrome's New Tab page powered by https://<your-domain>/api/lunch/state
+// @version      4.0.4
+// @description  Appends a live lunch-eligibility section to the bottom of Pathao HRMS, counting down until 6h 45m of clock-in time. Silent cloud sync to https://<your-domain>/api/lunch/clockin so the LunchLine widget stays in sync.
 // @author       <your-name>
 // @match        *://*.pathao.com/*
-// @match        *://www.google.com/_/ChromeNewTab*
-// @match        *://www.google.com/webhp*
+// @match        *://*.pathaohr.live/*
+// @match        *://pathaohr.live/*
 // @run-at       document-idle
 // @grant        GM_setValue
 // @grant        GM_getValue
 // @grant        GM_addStyle
+// @grant        GM_xmlhttpRequest
 // @connect      <your-domain>
 // @noframes
 // ==/UserScript==
@@ -18,27 +19,30 @@
 /*
  * Behaviour overview
  * ------------------
- *  Mode A — Pathao HRMS page (*://*.pathao.com/*)
+ *  Single mode — Pathao HRMS page (*://*.pathao.com/* *or* *://*.pathaohr.live/*)
  *    1. Watch the "Checked In" <span> sibling of <h6>Checked In</h6>.
- *    2. Once we have a clock-in timestamp we render an in-page inline
- *       countdown card.
- *    3. In parallel we make a silent HTTPS POST to /api/lunch/clockin so
- *       the Go backend can expose a persistent widget.
- *    4. We dedupe per local calendar day using GM_setValue so we never
- *       spam the backend with retries after the first sync has succeeded.
+ *    2. When a clock-in is found, render (and live-update) a section at the
+ *       end of <body> showing elapsed time vs. the 6h 45m lunch-eligibility
+ *       threshold. The section surfaces one of five variants:
+ *         weekend       — Fri/Sat/Sun, no countdown, no actions
+ *         onLeave       — user marked today as leave
+ *         notAtOffice   — weekday, no clock-in yet, no leave marked
+ *         clockedIn     — counting down toward 6h 45m
+ *         eligible      — threshold reached
+ *    3. A single "Mark on leave" / "Clear leave" button is shown for the
+ *       non-weekend variants, so the user can flip their leave state without
+ *       leaving the page.
+ *    4. A midnight timer re-renders the section at local 00:00 so the
+ *       displayed date and leave flag stay correct across days.
+ *    5. When a fresh clock-in is observed we silently POST to
+ *       /api/lunch/clockin so the standalone LunchLine widget stays in sync.
+ *       The POST is deduped per local calendar day.
  *
- *  Mode B — Chrome New Tab Page (*://www.google.com/_/ChromeNewTab*)
- *    1. Inject a self-contained glassmorphism card pinned to the top-right
- *       of the New Tab UI. No Pathao DOM dependency — purely an at-a-glance
- *       read of /api/lunch/state.
- *    2. Refresh every 60 s while the tab is open. The NTP unmounts on
- *       tab-switch, so we re-render from scratch each time the user
- *       spawns a new tab.
- *    3. Surface Weekend / OnLeave / NotClockedIn / ClockedIn / Eligible
- *       copy so the card always says something meaningful.
- *
- *  Mode C — <your-domain> (any subpath) is intentionally not in
- *    @match, so the widget page itself is left untouched by the userscript.
+ *  Removed in 4.0.0:
+ *    - The Chrome New Tab glassmorphism widget (it lives in the separate
+ *      LunchLine extension now).
+ *    - The fixed-position floating card; the section now sits at the bottom
+ *      of <body> with HRMS-matching styling.
  */
 
 (function () {
@@ -48,12 +52,9 @@
   // Configuration
   // ---------------------------------------------------------------------
   const SYNC_ENDPOINT    = 'https://<your-domain>/api/lunch/clockin';
-  const STATE_ENDPOINT   = 'https://<your-domain>/api/lunch/state';
   const LEAVE_ENDPOINT   = 'https://<your-domain>/api/lunch/leave';
   const TARGET_MS        = (6 * 60 + 45) * 60 * 1000; // 6h 45m
-  const CARD_ID          = 'lunch-tracker-inline-9f21';
-  const NTP_CARD_ID      = 'lunch-tracker-ntp-7d4a';
-  const NTP_REFRESH_MS   = 60_000;
+  const SECTION_ID       = 'lunch-tracker-section-9f21';
   const POLL_INTERVAL_MS = 1000;
   const OBSERVER_DEBOUNCE_MS = 400;
   const SYNC_DEBOUNCE_MS     = 1500;
@@ -61,111 +62,49 @@
   // ---------------------------------------------------------------------
   // Mode selection
   // ---------------------------------------------------------------------
-  const isPathao = location.host.endsWith('.pathao.com');
-  const isNewTab = location.host === 'www.google.com' &&
-    (location.pathname.startsWith('/_/ChromeNewTab') ||
-     location.pathname === '/webhp');
+  // Pathao HRMS has lived at *.pathao.com historically and at
+  // pathaohr.live (with optional subdomain) since the migration.
+  // Accept either so the script keeps working across both.
+  const host = location.host.toLowerCase();
+  const isPathao = host === 'pathaohr.live'
+                || host.endsWith('.pathaohr.live')
+                || host.endsWith('.pathao.com');
+  if (!isPathao) return; // nothing to do on unrelated pages
 
-  if (isNewTab) {
-    bootNewTab();
-  } else if (isPathao) {
+  // Top-level error trap: if anything below throws during boot, log
+  // it loudly so the user can see why the section isn't appearing.
+  // (Tampermonkey suppresses userscript errors by default.)
+  window.addEventListener('error', (ev) => {
+    if (ev.filename && /lunch-tracker/.test(ev.filename)) {
+      console.error('[LunchTracker] runtime error:', ev.error || ev.message);
+    }
+  });
+
+  try {
     bootPathao();
-  } else {
-    return; // nothing to do on unrelated pages
+  } catch (e) {
+    console.error('[LunchTracker] boot failed:', e && (e.stack || e.message || e));
   }
 
   // =====================================================================
-  // Mode A — Pathao inline card + silent cloud sync
+  // Mode — Pathao HRMS inline section
   // =====================================================================
   function bootPathao() {
-    let cardEl       = null;
-    let observer     = null;
-    let lastSyncedKey = null;
+    let sectionEl        = null;
+    let observer         = null;
+    let lastSyncedKey    = null;
     let observerScheduled = false;
-    let pollTimer    = null;
-    let syncTimer    = null;
+    let pollTimer        = null;
+    let syncTimer        = null;
+    let midnightTimer    = null;
+    let currentVariant   = null;
+    let currentClockIn   = null; // Date | null
+
     const todayKey = () => new Date().toLocaleDateString('en-CA'); // YYYY-MM-DD
 
-    function findCheckedInSpan() {
-      const headers = Array.from(document.querySelectorAll('h6'));
-      for (const h of headers) {
-        const txt = (h.textContent || '').trim().toLowerCase();
-        if (txt !== 'checked in') continue;
-        const span = h.parentElement
-          ? h.parentElement.querySelector('span')
-          : h.nextElementSibling;
-        if (span && span.textContent.trim()) return { span };
-      }
-      return null;
-    }
-
-    function getDedupKey() {
-      try { return GM_getValue('lunchTracker:syncedKey', ''); }
-      catch (e) { return ''; }
-    }
-    function setDedupKey(v) {
-      try { GM_setValue('lunchTracker:syncedKey', v); } catch (e) { /* GM unavailable */ }
-    }
-
-    function setCardIdleMessage(msg) {
-      if (!cardEl) return;
-      const status = cardEl.querySelector('[data-lunch-status]');
-      const meta   = cardEl.querySelector('[data-lunch-meta]');
-      if (status) status.textContent = msg;
-      if (meta)   meta.textContent   = 'Waiting for Pathao HRMS data...';
-    }
-
-    function createCard() {
-      if (cardEl) return cardEl;
-      GM_addStyle(`
-        #${CARD_ID} {
-          position: fixed;
-          top: 16px;
-          right: 16px;
-          z-index: 2147483000;
-          width: 280px;
-          padding: 16px 18px;
-          border-radius: 18px;
-          color: #f5f5fa;
-          font-family: ui-sans-serif, system-ui, -apple-system, "SF Pro Display",
-                       "Segoe UI", Roboto, sans-serif;
-          background: rgba(20, 14, 38, 0.78);
-          backdrop-filter: blur(22px) saturate(140%);
-          -webkit-backdrop-filter: blur(22px) saturate(140%);
-          border: 1px solid rgba(255, 255, 255, 0.12);
-          box-shadow: 0 24px 60px rgba(0, 0, 0, 0.45);
-          font-size: 14px;
-          line-height: 1.4;
-        }
-        #${CARD_ID} h1 {
-          margin: 0 0 10px;
-          font-size: 12px;
-          letter-spacing: 0.18em;
-          text-transform: uppercase;
-          color: #a0a0b0;
-          font-weight: 600;
-        }
-        #${CARD_ID} [data-lunch-status] { margin: 0 0 6px; font-weight: 600; font-size: 16px; }
-        #${CARD_ID} [data-lunch-meta]   { margin: 0;    color: #c8c8d6; font-size: 12px; }
-        #${CARD_ID} .pill {
-          display: inline-block; padding: 2px 8px; border-radius: 999px;
-          font-size: 11px; font-weight: 600; letter-spacing: 0.04em;
-          text-transform: uppercase; margin-left: 6px;
-        }
-        #${CARD_ID} .pill.eligible  { background: rgba(125,249,194,0.18); color: #7df9c2; }
-        #${CARD_ID} .pill.clockedin { background: rgba(255,184,107,0.18); color: #ffb86b; }
-      `);
-      cardEl = document.createElement('aside');
-      cardEl.id = CARD_ID;
-      cardEl.innerHTML = `
-        <h1>Lunch Tracker</h1>
-        <p data-lunch-status>Waiting for clock-in data...</p>
-        <p data-lunch-meta>Polling Pathao HRMS...</p>
-      `;
-      document.body.appendChild(cardEl);
-      return cardEl;
-    }
-
+    // -----------------------------------------------------------------
+    // Date helpers
+    // -----------------------------------------------------------------
     function msToHMS(ms) {
       const total = Math.max(0, Math.floor(ms / 1000));
       const h = Math.floor(total / 3600);
@@ -190,23 +129,284 @@
       return `${h}:${m}:${s} ${ampm}`;
     }
 
-    function renderClockIn(clockInDate) {
-      const card = createCard();
-      if (!card) return;
-      const status = card.querySelector('[data-lunch-status]');
-      const meta   = card.querySelector('[data-lunch-meta]');
-      const { elapsed, remaining, eligible } = formatHMSSince(clockInDate);
+    function msUntilNextMidnight() {
+      const now = new Date();
+      const next = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1, 0, 0, 5, 0);
+      return next.getTime() - now.getTime();
+    }
 
-      // Strip any stale pill
-      card.querySelectorAll('.pill').forEach(n => n.remove());
+    function scheduleMidnightReset() {
+      if (midnightTimer) clearTimeout(midnightTimer);
+      midnightTimer = setTimeout(() => {
+        // Drop yesterday's leave flag if it was set; the new day starts fresh.
+        setLocalLeaveFlag('');
+        tryInitFromDOM(true);
+        scheduleMidnightReset();
+      }, msUntilNextMidnight());
+    }
 
-      if (eligible) {
-        status.innerHTML = `Eligible for lunch <span class="pill eligible">Eligible</span>`;
-        meta.textContent = `Clocked in ${elapsed} ago`;
-      } else {
-        status.innerHTML = `Counting down <span class="pill clockedin">Clocked In</span>`;
-        meta.textContent = `Clocked in ${elapsed} ago · eligible in ${remaining}`;
+    // -----------------------------------------------------------------
+    // DOM observation: find the Checked In span
+    // -----------------------------------------------------------------
+    function findCheckedInSpan() {
+      const headers = Array.from(document.querySelectorAll('h6'));
+      for (const h of headers) {
+        const txt = (h.textContent || '').trim().toLowerCase();
+        if (txt !== 'checked in') continue;
+        const span = h.parentElement
+          ? h.parentElement.querySelector('span')
+          : h.nextElementSibling;
+        if (span && span.textContent.trim()) return { span };
       }
+      return null;
+    }
+
+    function parseClockInText(rawText) {
+      const m = rawText.match(/(\d{1,2}):(\d{2})(?::(\d{2}))?\s*(AM|PM|am|pm)/);
+      if (!m) return null;
+      let h = parseInt(m[1], 10);
+      const min = parseInt(m[2], 10);
+      const sec = m[3] ? parseInt(m[3], 10) : 0;
+      const ampm = m[4].toUpperCase();
+      if (ampm === 'PM' && h < 12) h += 12;
+      if (ampm === 'AM' && h === 12) h = 0;
+      const d = new Date();
+      d.setHours(h, min, sec, 0);
+      return d;
+    }
+
+    // -----------------------------------------------------------------
+    // Variant logic
+    // -----------------------------------------------------------------
+    function isPathaoWeekend(d) {
+      const day = (d || new Date()).getDay(); // 0=Sun, 5=Fri, 6=Sat
+      // Pathao off days are Friday and Saturday only. Sunday is a workday.
+      return day === 5 || day === 6;
+    }
+
+    function getLocalLeaveFlag() {
+      try {
+        const v = GM_getValue('lunchTracker:leaveFor', '');
+        return v === todayKey() ? v : '';
+      } catch (e) { return ''; }
+    }
+    function setLocalLeaveFlag(v) {
+      try {
+        if (v) GM_setValue('lunchTracker:leaveFor', v);
+        else   GM_setValue('lunchTracker:leaveFor', '');
+      } catch (e) { /* GM unavailable */ }
+    }
+
+    // Decide which variant should be rendered right now.
+    function decideVariant(clockInDate) {
+      if (isPathaoWeekend()) return { kind: 'weekend' };
+      if (getLocalLeaveFlag() === todayKey()) return { kind: 'onLeave' };
+      if (!clockInDate) return { kind: 'notAtOffice' };
+      return { kind: 'countdown', clockIn: clockInDate };
+    }
+
+    // -----------------------------------------------------------------
+    // Section construction & style -- matched to the HRMS look: clean
+    // typography, subtle border-top divider, no glassmorphism, no fixed
+    // position. Appended to <body> at the very end.
+    //
+    // Sidebar overlap fix: Pathao's left sidebar uses position:fixed/relative
+    // with a high z-index when expanded. The section is given
+    // position:relative + a high z-index so it paints on top of any
+    // sidebar that overlaps it visually.
+    // -----------------------------------------------------------------
+    function createSection() {
+      if (sectionEl && document.body.contains(sectionEl)) return sectionEl;
+      GM_addStyle(`
+        #${SECTION_ID} {
+          position: relative;
+          z-index: 2147483000;
+          max-width: 960px;
+          margin: 32px auto 24px;
+          padding: 20px 24px;
+          font-family: ui-sans-serif, system-ui, -apple-system, "SF Pro Display",
+                       "Segoe UI", Roboto, sans-serif;
+          font-size: 15px;
+          line-height: 1.5;
+          color: inherit;
+          border-top: 1px solid rgba(127, 127, 150, 0.25);
+          border-radius: 0;
+        }
+        #${SECTION_ID} h2 {
+          margin: 0 0 8px;
+          font-size: 13px;
+          font-weight: 600;
+          letter-spacing: 0.16em;
+          text-transform: uppercase;
+          color: rgba(110, 110, 130, 0.95);
+        }
+        #${SECTION_ID} [data-lunch-status] {
+          margin: 0 0 4px;
+          font-size: 18px;
+          font-weight: 600;
+        }
+        #${SECTION_ID} [data-lunch-meta] {
+          margin: 0;
+          font-size: 14px;
+          opacity: 0.78;
+        }
+        #${SECTION_ID} [data-lunch-actions] {
+          margin-top: 12px;
+        }
+        #${SECTION_ID} [data-lunch-actions] button {
+          appearance: none;
+          border: 1px solid rgba(127, 127, 150, 0.45);
+          background: transparent;
+          color: inherit;
+          font: inherit;
+          font-size: 13px;
+          font-weight: 600;
+          padding: 6px 14px;
+          border-radius: 8px;
+          cursor: pointer;
+          transition: background 140ms ease;
+        }
+        #${SECTION_ID} [data-lunch-actions] button:hover {
+          background: rgba(127, 127, 150, 0.12);
+        }
+        #${SECTION_ID} .pill {
+          display: inline-block;
+          padding: 1px 8px;
+          margin-left: 8px;
+          border-radius: 999px;
+          font-size: 12px;
+          font-weight: 600;
+          letter-spacing: 0.04em;
+          text-transform: uppercase;
+          vertical-align: middle;
+        }
+        #${SECTION_ID} .pill.eligible  { background: rgba(125,249,194,0.18); color: #1f7a55; }
+        #${SECTION_ID} .pill.clockedin { background: rgba(255,184,107,0.18); color: #8a4a14; }
+        #${SECTION_ID} .pill.weekend   { background: rgba(160,132,232,0.22); color: #4a3a8a; }
+        #${SECTION_ID} .pill.leave     { background: rgba(244,114,182,0.22); color: #8a2c66; }
+        #${SECTION_ID} .pill.idle      { background: rgba(160,160,180,0.18); color: #4a4a5a; }
+      `);
+      sectionEl = document.createElement('section');
+      sectionEl.id = SECTION_ID;
+      sectionEl.innerHTML = `
+        <h2>Lunch Tracker</h2>
+        <p data-lunch-status>Preparing...</p>
+        <p data-lunch-meta>Reading Pathao HRMS state.</p>
+        <div data-lunch-actions></div>
+      `;
+      document.body.appendChild(sectionEl);
+      return sectionEl;
+    }
+
+    // -----------------------------------------------------------------
+    // Variant renderers
+    // -----------------------------------------------------------------
+    function setStatus(text, pill) {
+      const sec = createSection();
+      const el = sec.querySelector('[data-lunch-status]');
+      // Wipe any old pill before assigning text so the heading stays clean.
+      el.querySelectorAll('.pill').forEach((n) => n.remove());
+      el.textContent = text;
+      if (pill) {
+        const span = document.createElement('span');
+        span.className = 'pill ' + pill.kind;
+        span.textContent = pill.label;
+        el.appendChild(span);
+      }
+    }
+    function setMeta(text) {
+      const sec = createSection();
+      const el = sec.querySelector('[data-lunch-meta]');
+      el.textContent = text;
+    }
+    function clearActions() {
+      const sec = createSection();
+      const el = sec.querySelector('[data-lunch-actions]');
+      el.innerHTML = '';
+    }
+
+    function renderWeekend() {
+      currentVariant = 'weekend';
+      setStatus('Weekend — lunch tracker paused', { kind: 'weekend', label: 'Weekend' });
+      setMeta('Friday or Saturday — no countdown today.');
+      clearActions();
+    }
+    function renderOnLeave() {
+      currentVariant = 'onLeave';
+      setStatus('On leave — enjoy your day off', { kind: 'leave', label: 'On Leave' });
+      setMeta('You marked today as a leave day.');
+      renderClearLeaveButton();
+    }
+    function renderNotAtOffice() {
+      currentVariant = 'notAtOffice';
+      setStatus('Not at office yet', { kind: 'idle', label: 'Not clocked in' });
+      setMeta('Clock in on Pathao HRMS to start the lunch countdown, or mark today as leave.');
+      renderMarkLeaveButton();
+    }
+    function renderCountdown(clockInDate) {
+      currentVariant = 'countdown';
+      currentClockIn = clockInDate;
+      const { elapsed, remaining, eligible } = formatHMSSince(clockInDate);
+      if (eligible) {
+        setStatus('Eligible for lunch', { kind: 'eligible', label: 'Eligible' });
+        setMeta(`Clocked in ${elapsed} ago — you've crossed the 6h 45m threshold.`);
+        clearActions();
+      } else {
+        setStatus('Counting down', { kind: 'clockedin', label: 'Clocked In' });
+        setMeta(`Clocked in ${elapsed} ago · eligible in ${remaining}`);
+        renderMarkLeaveButton();
+      }
+    }
+
+    function renderMarkLeaveButton() {
+      const sec = createSection();
+      clearActions();
+      const wrap = sec.querySelector('[data-lunch-actions]');
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.textContent = 'Mark on leave';
+      btn.addEventListener('click', function () {
+        if (!confirm('Mark today as a leave day?')) return;
+        postLeave(todayKey(), false);
+      });
+      wrap.appendChild(btn);
+    }
+    function renderClearLeaveButton() {
+      const sec = createSection();
+      clearActions();
+      const wrap = sec.querySelector('[data-lunch-actions]');
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.textContent = 'Clear leave';
+      btn.addEventListener('click', function () {
+        if (!confirm('Clear leave for today?')) return;
+        postLeave(todayKey(), true);
+      });
+      wrap.appendChild(btn);
+    }
+
+    // -----------------------------------------------------------------
+    // Ticking: every second while the countdown variant is active,
+    // refresh the elapsed/remaining text without re-rendering the rest.
+    // -----------------------------------------------------------------
+    let tickTimer = null;
+    function startTicking() {
+      if (tickTimer) return;
+      tickTimer = setInterval(() => {
+        if (currentVariant !== 'countdown' || !currentClockIn) return;
+        renderCountdown(currentClockIn);
+      }, 1000);
+    }
+
+    // -----------------------------------------------------------------
+    // Sync POST -- silent, deduped per local date.
+    // -----------------------------------------------------------------
+    function getDedupKey() {
+      try { return GM_getValue('lunchTracker:syncedKey', ''); }
+      catch (e) { return ''; }
+    }
+    function setDedupKey(v) {
+      try { GM_setValue('lunchTracker:syncedKey', v); } catch (e) { /* GM unavailable */ }
     }
 
     function syncClockIn(clockInDate) {
@@ -242,38 +442,6 @@
       }
     }
 
-    function parseClockInText(rawText) {
-      const m = rawText.match(/(\d{1,2}):(\d{2})(?::(\d{2}))?\s*(AM|PM|am|pm)/);
-      if (!m) return null;
-      let h = parseInt(m[1], 10);
-      const min = parseInt(m[2], 10);
-      const sec = m[3] ? parseInt(m[3], 10) : 0;
-      const ampm = m[4].toUpperCase();
-      if (ampm === 'PM' && h < 12) h += 12;
-      if (ampm === 'AM' && h === 12) h = 0;
-      const d = new Date();
-      d.setHours(h, min, sec, 0);
-      return d;
-    }
-
-    function tryInitFromDOM() {
-      const found = findCheckedInSpan();
-      if (!found) {
-        if (cardEl) setCardIdleMessage('Waiting for clock-in data...');
-        return;
-      }
-      const card = createCard();
-      if (!card) return;
-      const rawText = found.span.textContent.trim();
-      const parsed  = parseClockInText(rawText);
-      if (!parsed) {
-        setCardIdleMessage('Unrecognised clock-in format');
-        return;
-      }
-      renderClockIn(parsed);
-      scheduleSync(parsed);
-    }
-
     function scheduleSync(clockInDate) {
       if (syncTimer) clearTimeout(syncTimer);
       syncTimer = setTimeout(() => {
@@ -282,12 +450,82 @@
       }, SYNC_DEBOUNCE_MS);
     }
 
+    // -----------------------------------------------------------------
+    // Leave POST
+    // -----------------------------------------------------------------
+    function postLeave(dateStr, clear) {
+      const body = JSON.stringify({ date: dateStr, leave: !clear });
+      GM_xmlhttpRequest({
+        method: 'POST',
+        url: LEAVE_ENDPOINT,
+        headers: { 'Content-Type': 'application/json' },
+        data: body,
+        timeout: 8000,
+        onload: function (resp) {
+          if (resp.status >= 200 && resp.status < 300) {
+            if (clear) {
+              setLocalLeaveFlag('');
+              renderNotAtOffice();
+            } else {
+              setLocalLeaveFlag(dateStr);
+              renderOnLeave();
+            }
+          } else {
+            setStatus('Leave update failed');
+            setMeta('Server replied ' + resp.status + '. Try again.');
+          }
+        },
+        onerror:  function () {
+          setStatus('Leave update failed');
+          setMeta('Network error reaching the lunch tracker.');
+        },
+        ontimeout: function () {
+          setStatus('Leave update timed out');
+          setMeta('Backend did not respond within 8 s.');
+        },
+      });
+    }
+
+    // -----------------------------------------------------------------
+    // Initial render & DOM observation
+    // -----------------------------------------------------------------
+    function renderFor(clockInDate) {
+      const v = decideVariant(clockInDate);
+      switch (v.kind) {
+        case 'weekend':     renderWeekend(); break;
+        case 'onLeave':     renderOnLeave(); break;
+        case 'notAtOffice': renderNotAtOffice(); break;
+        case 'countdown':   renderCountdown(v.clockIn); scheduleSync(v.clockIn); break;
+      }
+    }
+
+    function tryInitFromDOM(force) {
+      // force=true is used by the midnight reset to re-decide the
+      // variant from scratch even if the variant hasn't changed.
+      const found = findCheckedInSpan();
+      let parsed = null;
+      if (found) {
+        const rawText = found.span.textContent.trim();
+        parsed = parseClockInText(rawText);
+      }
+      if (force || !currentVariant) {
+        renderFor(parsed);
+        return;
+      }
+      // If the variant still matches what we last showed, leave the
+      // ticking timer's per-second refresh alone. Otherwise, re-render.
+      const decision = decideVariant(parsed);
+      if (decision.kind !== currentVariant) {
+        renderFor(parsed);
+      }
+    }
+
     function scheduleObserver() {
       if (observerScheduled) return;
       observerScheduled = true;
       setTimeout(() => {
         observerScheduled = false;
-        try { tryInitFromDOM(); }
+        try { tryInitFromDOM(false); }
         catch (e) { console.warn('[LunchTracker] Observer callback error:', e); }
       }, OBSERVER_DEBOUNCE_MS);
     }
@@ -300,201 +538,21 @@
 
     function startPolling() {
       if (pollTimer) return;
-      pollTimer = setInterval(tryInitFromDOM, POLL_INTERVAL_MS);
+      pollTimer = setInterval(() => tryInitFromDOM(false), POLL_INTERVAL_MS);
     }
 
+    // -----------------------------------------------------------------
     // Kick everything off
-    tryInitFromDOM();
+    // -----------------------------------------------------------------
+    createSection();
+    renderFor(null);
     startObserver();
     startPolling();
-    document.addEventListener('visibilitychange', () => {
-      if (!document.hidden) tryInitFromDOM();
-    });
-  }
-
-  // =====================================================================
-  // Mode B — Chrome New Tab glassmorphism card
-  // =====================================================================
-  function bootNewTab() {
-    let ntpCard      = null;
-    let refreshTimer = null;
-
-    GM_addStyle(`
-      #${NTP_CARD_ID} {
-        position: fixed;
-        top: 96px;
-        right: 24px;
-        z-index: 2147483600;
-        width: 320px;
-        padding: 22px 24px;
-        border-radius: 22px;
-        color: #f5f5fa;
-        font-family: ui-sans-serif, system-ui, -apple-system, "SF Pro Display",
-                     "Segoe UI", Roboto, sans-serif;
-        background: rgba(20, 14, 38, 0.72);
-        backdrop-filter: blur(22px) saturate(140%);
-        -webkit-backdrop-filter: blur(22px) saturate(140%);
-        border: 1px solid rgba(255, 255, 255, 0.12);
-        box-shadow: 0 30px 80px rgba(0, 0, 0, 0.45);
-        font-size: 14px;
-        line-height: 1.45;
-        animation: lunchTrackerFade 0.25s ease-out;
-      }
-      @keyframes lunchTrackerFade {
-        from { opacity: 0; transform: translateY(-8px); }
-        to   { opacity: 1; transform: translateY(0); }
-      }
-      #${NTP_CARD_ID} h1 {
-        margin: 0 0 14px;
-        font-size: 11px;
-        letter-spacing: 0.2em;
-        text-transform: uppercase;
-        color: #a0a0b0;
-        font-weight: 600;
-      }
-      #${NTP_CARD_ID} [data-ntp-status] {
-        margin: 0 0 8px;
-        font-weight: 700;
-        font-size: 22px;
-        line-height: 1.25;
-      }
-      #${NTP_CARD_ID} [data-ntp-meta] {
-        margin: 0 0 18px;
-        color: #c8c8d6;
-        font-size: 12px;
-      }
-      #${NTP_CARD_ID} .pill {
-        display: inline-block; padding: 3px 10px; border-radius: 999px;
-        font-size: 11px; font-weight: 600; letter-spacing: 0.04em;
-        text-transform: uppercase; margin-left: 6px;
-      }
-      #${NTP_CARD_ID} .pill.eligible  { background: rgba(125,249,194,0.18); color: #7df9c2; }
-      #${NTP_CARD_ID} .pill.clockedin { background: rgba(255,184,107,0.18); color: #ffb86b; }
-      #${NTP_CARD_ID} .pill.idle      { background: rgba(160,160,176,0.18); color: #c8c8d6; }
-      #${NTP_CARD_ID} .pill.weekend   { background: rgba(125,249,194,0.18); color: #7df9c2; }
-      #${NTP_CARD_ID} .pill.leave     { background: rgba(255,184,107,0.18); color: #ffb86b; }
-      #${NTP_CARD_ID} button {
-        appearance: none;
-        border: 1px solid rgba(255, 255, 255, 0.14);
-        background: rgba(255, 255, 255, 0.06);
-        color: #f5f5fa;
-        padding: 8px 14px;
-        border-radius: 12px;
-        font: inherit;
-        cursor: pointer;
-        transition: background 0.15s ease, transform 0.1s ease;
-      }
-      #${NTP_CARD_ID} button:hover  { background: rgba(255, 255, 255, 0.12); }
-      #${NTP_CARD_ID} button:active { transform: translateY(1px); }
-      #${NTP_CARD_ID} [data-ntp-actions] {
-        display: flex; gap: 8px; flex-wrap: wrap;
-      }
-    `);
-
-    function ensureCard() {
-      if (ntpCard && document.body.contains(ntpCard)) return ntpCard;
-      document.querySelectorAll('#' + NTP_CARD_ID).forEach((n) => n.remove());
-      ntpCard = document.createElement('aside');
-      ntpCard.id = NTP_CARD_ID;
-      ntpCard.innerHTML = `
-        <h1>Lunch Tracker</h1>
-        <p data-ntp-status>Loading…</p>
-        <p data-ntp-meta>Fetching today's state.</p>
-        <div data-ntp-actions>
-          <button data-ntp-refresh type="button">Refresh</button>
-          <button data-ntp-leave   type="button">Mark as on Leave</button>
-        </div>
-      `;
-      document.body.appendChild(ntpCard);
-      ntpCard.querySelector('[data-ntp-refresh]')
-        .addEventListener('click', () => load(true));
-      ntpCard.querySelector('[data-ntp-leave]')
-        .addEventListener('click', onLeaveClick);
-      return ntpCard;
-    }
-
-    function pillClassFor(status) {
-      return ({
-        NotClockedIn: 'idle',
-        ClockedIn:    'clockedin',
-        Eligible:     'eligible',
-        OnLeave:      'leave',
-        Weekend:      'weekend',
-      })[status] || 'idle';
-    }
-
-    function renderState(state) {
-      const card = ensureCard();
-      const statusEl = card.querySelector('[data-ntp-status]');
-      const metaEl   = card.querySelector('[data-ntp-meta]');
-
-      card.querySelectorAll('.pill').forEach((n) => n.remove());
-      const pill = document.createElement('span');
-      pill.className = 'pill ' + pillClassFor(state.status);
-      pill.textContent = state.status;
-
-      statusEl.textContent = state.message || '—';
-      statusEl.appendChild(document.createTextNode(' '));
-      statusEl.appendChild(pill);
-
-      metaEl.textContent =
-        'Local date: ' + state.date +
-        (state.clockIn ? ' · Clock-in: ' + state.clockIn : '') +
-        (state.weekend ? ' · Weekend' : '');
-    }
-
-    function renderUnavailable(err) {
-      const card = ensureCard();
-      card.querySelector('[data-ntp-status]').textContent = 'Backend unreachable';
-      card.querySelector('[data-ntp-meta]').textContent =
-        'Could not reach <your-domain> — ' + (err && err.message ? err.message : 'offline?');
-    }
-
-    async function load(manual) {
-      try {
-        const resp = await fetch(STATE_ENDPOINT, {
-          method: 'GET',
-          mode: 'cors',
-          credentials: 'omit',
-          cache: 'no-store',
-        });
-        if (!resp.ok) throw new Error('HTTP ' + resp.status);
-        const state = await resp.json();
-        renderState(state);
-      } catch (err) {
-        console.warn('[LunchTracker] state fetch failed:', err);
-        renderUnavailable(err);
-      }
-      if (manual) console.info('[LunchTracker] manual refresh');
-    }
-
-    async function onLeaveClick() {
-      if (!confirm('Mark today as on leave?')) return;
-      try {
-        await fetch(LEAVE_ENDPOINT, {
-          method: 'POST',
-          mode: 'cors',
-          credentials: 'omit',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({}),
-        });
-      } catch (err) {
-        console.warn('[LunchTracker] leave POST failed:', err);
-      }
-      load(false);
-    }
-
-    // First render — give the NTP a frame to settle.
-    requestAnimationFrame(() => requestAnimationFrame(load));
-    refreshTimer = setInterval(() => load(false), NTP_REFRESH_MS);
+    startTicking();
+    scheduleMidnightReset();
 
     document.addEventListener('visibilitychange', () => {
-      if (document.hidden) {
-        if (refreshTimer) { clearInterval(refreshTimer); refreshTimer = null; }
-      } else {
-        if (!refreshTimer) refreshTimer = setInterval(() => load(false), NTP_REFRESH_MS);
-        load(false);
-      }
+      if (!document.hidden) tryInitFromDOM(true);
     });
   }
 })();
