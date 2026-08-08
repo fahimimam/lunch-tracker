@@ -1,0 +1,61 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Lunch Tracker — Options</title>
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <link rel="stylesheet" href="options.css">
+</head>
+<body>
+  <main class="wrap">
+    <header>
+      <h1>Lunch Tracker</h1>
+      <p class="sub">Settings saved to <code>chrome.storage.sync</code> and synced across your signed-in browsers.</p>
+    </header>
+
+    <form id="opts-form" class="card">
+      <label class="field">
+        <span class="label">Backend base URL</span>
+        <input id="apiBase" type="url" autocomplete="off" spellcheck="false"
+               placeholder="https://<your-domain>">
+        <small>The extension appends <code>/api/lunch/state</code>, <code>/api/lunch/clockin</code>, and <code>/api/lunch/leave</code>.</small>
+      </label>
+
+      <label class="field">
+        <span class="label">Lunch threshold (minutes)</span>
+        <input id="lunchMinutes" type="number" min="1" max="1440" step="1">
+        <small>Default <code>405</code> (6 hours 45 minutes). The popup rewrites the eligibility timer against this value.</small>
+      </label>
+
+      <fieldset class="field">
+        <legend class="label">Weekend days</legend>
+        <small class="block">Days marked as weekend will show "Weekend" automatically instead of "Not clocked in".</small>
+        <div class="days">
+          <label><input type="checkbox" value="0"> Sun</label>
+          <label><input type="checkbox" value="1"> Mon</label>
+          <label><input type="checkbox" value="2"> Tue</label>
+          <label><input type="checkbox" value="3"> Wed</label>
+          <label><input type="checkbox" value="4"> Thu</label>
+          <label><input type="checkbox" value="5"> Fri</label>
+          <label><input type="checkbox" value="6"> Sat</label>
+        </div>
+      </fieldset>
+
+      <div class="actions">
+        <button id="save-btn" class="btn primary" type="submit">Save</button>
+        <button id="reset-btn" class="btn ghost" type="button">Reset to defaults</button>
+        <span id="status" class="status" aria-live="polite"></span>
+      </div>
+    </form>
+
+    <section class="card">
+      <h2>Diagnostic</h2>
+      <p>Last successful state: <code id="last-state">—</code></p>
+      <p>Last poll: <code id="last-poll">—</code></p>
+      <button id="refresh-btn" class="btn" type="button">Force poll now</button>
+    </section>
+  </main>
+
+  <script src="options.js"></script>
+</body>
+</html>

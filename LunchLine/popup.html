@@ -1,0 +1,28 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Lunch Eligibility Tracker</title>
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <link rel="stylesheet" href="popup.css">
+</head>
+<body>
+  <header class="hdr">
+    <span class="brand">Lunch Tracker</span>
+    <button id="options-btn" class="icon-btn" type="button" title="Options">⚙</button>
+  </header>
+
+  <main id="root" class="root">
+    <!-- Loading skeleton — replaced by popup.js as soon as state arrives -->
+    <p class="status">Loading…</p>
+    <p class="meta">Fetching today's state.</p>
+  </main>
+
+  <footer class="ftr">
+    <button id="refresh-btn" class="btn primary" type="button">Refresh</button>
+    <button id="leave-btn"   class="btn ghost"   type="button">Mark as on Leave</button>
+  </footer>
+
+  <script src="popup.js"></script>
+</body>
+</html>

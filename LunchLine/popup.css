@@ -1,0 +1,151 @@
+/* Lunch Eligibility Tracker — Popup styles
+ *
+ * Mirrors the dark-purple glassmorphism language of the userscript cards
+ * and the Bonjourr widget so the popup feels like part of the same family.
+ */
+
+* { box-sizing: border-box; }
+
+html, body {
+  margin: 0;
+  padding: 0;
+  width: 320px;
+  font-family: ui-sans-serif, system-ui, -apple-system, "SF Pro Display",
+               "Segoe UI", Roboto, sans-serif;
+  color: #f5f5fa;
+  background: transparent;
+}
+
+body {
+  padding: 14px 14px 12px;
+  background:
+    linear-gradient(160deg, rgba(45, 27, 91, 0.92), rgba(21, 8, 38, 0.92));
+  border-radius: 14px;
+}
+
+/* ------------------------------------------------------------------------
+ * Header
+ * ------------------------------------------------------------------------ */
+.hdr {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 10px;
+}
+.brand {
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.2em;
+  text-transform: uppercase;
+  color: #a0a0b0;
+}
+.icon-btn {
+  appearance: none;
+  border: none;
+  background: transparent;
+  color: #c8c8d6;
+  font-size: 16px;
+  cursor: pointer;
+  padding: 4px 6px;
+  border-radius: 8px;
+  transition: background 0.15s ease;
+}
+.icon-btn:hover { background: rgba(255, 255, 255, 0.08); }
+
+/* ------------------------------------------------------------------------
+ * Main content
+ * ------------------------------------------------------------------------ */
+.root {
+  padding: 14px 4px 18px;
+  border-radius: 12px;
+}
+
+.status {
+  margin: 0 0 6px;
+  font-size: 18px;
+  font-weight: 700;
+  line-height: 1.25;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.meta {
+  margin: 0 0 14px;
+  font-size: 12px;
+  color: #c8c8d6;
+  line-height: 1.4;
+}
+
+.row {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  font-size: 12px;
+  color: #c8c8d6;
+  padding: 4px 0;
+  border-top: 1px solid rgba(255, 255, 255, 0.06);
+}
+.row:first-of-type { border-top: 0; }
+.row .label { color: #8a8aa0; }
+.row .val   { color: #f5f5fa; font-variant-numeric: tabular-nums; }
+
+.countdown {
+  margin: 6px 0 12px;
+  font-size: 30px;
+  font-weight: 700;
+  letter-spacing: 0.02em;
+  font-variant-numeric: tabular-nums;
+}
+
+/* ------------------------------------------------------------------------
+ * Pills
+ * ------------------------------------------------------------------------ */
+.pill {
+  display: inline-block;
+  padding: 3px 10px;
+  border-radius: 999px;
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+}
+.pill.eligible  { background: rgba(125, 249, 194, 0.20); color: #7df9c2; }
+.pill.clockedin { background: rgba(255, 184, 107, 0.20); color: #ffb86b; }
+.pill.idle      { background: rgba(160, 160, 176, 0.20); color: #c8c8d6; }
+.pill.weekend   { background: rgba(125, 249, 194, 0.20); color: #7df9c2; }
+.pill.leave     { background: rgba(192, 132, 252, 0.20); color: #c084fc; }
+.pill.error     { background: rgba(239, 68, 68, 0.22);  color: #fca5a5; }
+.pill.loading   { background: rgba(160, 160, 176, 0.20); color: #c8c8d6; }
+
+/* ------------------------------------------------------------------------
+ * Footer buttons
+ * ------------------------------------------------------------------------ */
+.ftr {
+  display: flex;
+  gap: 8px;
+  margin-top: 4px;
+}
+.btn {
+  appearance: none;
+  flex: 1;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  background: rgba(255, 255, 255, 0.06);
+  color: #f5f5fa;
+  padding: 8px 10px;
+  border-radius: 10px;
+  font: inherit;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background 0.15s ease, transform 0.1s ease;
+}
+.btn:hover  { background: rgba(255, 255, 255, 0.12); }
+.btn:active { transform: translateY(1px); }
+.btn:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+.btn.primary { background: rgba(125, 249, 194, 0.20); border-color: rgba(125, 249, 194, 0.32); color: #7df9c2; }
+.btn.primary:hover { background: rgba(125, 249, 194, 0.28); }
+.btn.ghost   { background: transparent; }
