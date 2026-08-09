@@ -1,6 +1,7 @@
 # Dependencies
 /node_modules/
-
+/.puku
+/.puku-cli
 # Internal developer notes — never commit. README.md is the public doc.
 /DEV_README.md
 /REFACTORING.md
