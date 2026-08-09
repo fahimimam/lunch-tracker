@@ -1,3 +1,3 @@
-module github.com/<your-name>/lunch-tracker
+module github.com/fahimimam/lunch-tracker
 
 go 1.25

@@ -3,7 +3,7 @@
 // @namespace    hrms.lunch.tracker
 // @version      4.0.5
 // @description  Appends a live lunch-eligibility section to the bottom of Pathao HRMS, counting down until 6h 45m of clock-in time. Silent cloud sync to https://<your-domain>/api/lunch/clockin so the LunchLine widget stays in sync. The sync is retried every 60s while the countdown is active so a transient failure never leaves the widget out of date.
-// @author       <your-name>
+// @author       fahimimam
 // @match        *://*.pathao.com/*
 // @match        *://*.pathaohr.live/*
 // @match        *://pathaohr.live/*
