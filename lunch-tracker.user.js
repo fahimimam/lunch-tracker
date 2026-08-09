@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         HRMS Lunch Eligibility Tracker (Inline Section)
 // @namespace    hrms.lunch.tracker
-// @version      4.0.4
-// @description  Appends a live lunch-eligibility section to the bottom of Pathao HRMS, counting down until 6h 45m of clock-in time. Silent cloud sync to https://<your-domain>/api/lunch/clockin so the LunchLine widget stays in sync.
+// @version      4.0.5
+// @description  Appends a live lunch-eligibility section to the bottom of Pathao HRMS, counting down until 6h 45m of clock-in time. Silent cloud sync to https://<your-domain>/api/lunch/clockin so the LunchLine widget stays in sync. The sync is retried every 60s while the countdown is active so a transient failure never leaves the widget out of date.
 // @author       <your-name>
 // @match        *://*.pathao.com/*
 // @match        *://*.pathaohr.live/*
@@ -36,13 +36,27 @@
  *       displayed date and leave flag stay correct across days.
  *    5. When a fresh clock-in is observed we silently POST to
  *       /api/lunch/clockin so the standalone LunchLine widget stays in sync.
- *       The POST is deduped per local calendar day.
+ *       The first POST fires ~1.5s after detection. If it fails (network
+ *       blip, CORS misconfig, backend hiccup), we re-try every 60s while
+ *       the countdown variant is still active so the widget eventually
+ *       catches up. Once a POST succeeds the dedup key short-circuits
+ *       further attempts for the same clock-in time.
  *
  *  Removed in 4.0.0:
  *    - The Chrome New Tab glassmorphism widget (it lives in the separate
  *      LunchLine extension now).
  *    - The fixed-position floating card; the section now sits at the bottom
  *      of <body> with HRMS-matching styling.
+ *
+ *  Changed in 4.0.5:
+ *    - scheduleSync() now re-arms itself while the countdown variant is
+ *      active. The first attempt fires after SYNC_DEBOUNCE_MS as before;
+ *      subsequent attempts fire every SYNC_RETRY_MS but are short-circuited
+ *      by the dedup key once a successful sync has been recorded. This
+ *      fixes the "widget never updated" symptom when the first sync POST
+ *      silently failed (e.g. CORS, network, backend hiccup).
+ *    - visibilitychange now kicks scheduleSync() too, so syncing after
+ *      returning to a backgrounded tab does not depend on a DOM mutation.
  */
 
 (function () {
@@ -58,6 +72,15 @@
   const POLL_INTERVAL_MS = 1000;
   const OBSERVER_DEBOUNCE_MS = 400;
   const SYNC_DEBOUNCE_MS     = 1500;
+  // SYNC_RETRY_MS is the cadence at which scheduleSync() re-fires while
+  // we are still in the countdown variant. The first sync attempt fires
+  // SYNC_DEBOUNCE_MS after the notAtOffice -> countdown transition;
+  // if it fails (network blip, CORS misconfig, backend hiccup), the
+  // dedup key is NOT stored, so we keep retrying every SYNC_RETRY_MS
+  // until either a sync succeeds or the user leaves the page. Once a
+  // sync succeeds the dedup key short-circuits further attempts for
+  // the same clock-in time, so this does not hammer the backend.
+  const SYNC_RETRY_MS        = 60 * 1000;
 
   // CSS is hoisted out of createSection() so the styling is easy to
   // scan and tweak without reading the function that injects it.
@@ -168,6 +191,7 @@
     let observerScheduled = false;
     let pollTimer        = null;
     let syncTimer        = null;
+    let syncTimerEverFired = false; // gate first-attempt debounce vs retry cadence
     let midnightTimer    = null;
     let currentVariant   = null;
     let currentClockIn   = null; // Date | null
@@ -444,10 +468,28 @@ function renderLeaveButton(clear) {
 
     function scheduleSync(clockInDate) {
       if (syncTimer) clearTimeout(syncTimer);
+      // First attempt uses the short debounce so a fresh clock-in
+      // reaches the backend quickly. Subsequent attempts use the
+      // longer retry cadence; the dedup check inside syncClockIn()
+      // suppresses them once a successful sync has been recorded,
+      // so a successful first attempt turns the retry loop into a
+      // no-op. A failed attempt (network/CORS) keeps retrying every
+      // SYNC_RETRY_MS until either we succeed or the user navigates
+      // away.
+      const isFirstAttempt = !syncTimerEverFired;
+      const delay = isFirstAttempt ? SYNC_DEBOUNCE_MS : SYNC_RETRY_MS;
+      syncTimerEverFired = true;
       syncTimer = setTimeout(() => {
         syncClockIn(clockInDate);
         syncTimer = null;
-      }, SYNC_DEBOUNCE_MS);
+        // Re-arm while we are still clocked in. Now that
+        // syncTimerEverFired is true the next call will use the
+        // longer SYNC_RETRY_MS cadence, so a sustained backend
+        // outage does not cause the script to hammer the endpoint.
+        if (currentVariant === 'countdown' && currentClockIn) {
+          scheduleSync(currentClockIn);
+        }
+      }, delay);
     }
 
     // -----------------------------------------------------------------
@@ -552,7 +594,16 @@ function renderLeaveButton(clear) {
     scheduleMidnightReset();
 
     document.addEventListener('visibilitychange', () => {
-      if (!document.hidden) tryInitFromDOM(true);
+      if (!document.hidden) {
+        tryInitFromDOM(true);
+        // If we are in the countdown variant, kick off a fresh sync
+        // attempt so any failed sync from while the tab was hidden
+        // (network was asleep, backend was down, etc.) gets retried
+        // immediately when the user returns.
+        if (currentVariant === 'countdown' && currentClockIn) {
+          scheduleSync(currentClockIn);
+        }
+      }
     });
   }
 })();

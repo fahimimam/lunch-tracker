@@ -295,6 +295,29 @@
     setTimeout(function () { window.location.reload(); }, msUntilNextMidnight());
   }
   scheduleMidnightReset();
+
+  // ---- Background refresh from the backend -----------------------------
+  // The page is server-rendered once. The Tampermonkey userscript on
+  // the HRMS page is the canonical writer; if the user reloads the
+  // HRMS, or opens a new tab on a phone and clocks in there, this tab
+  // would otherwise stay stale until manual refresh. Poll /api/lunch/state
+  // and reload when the server reports a newer savedAt than the page
+  // was rendered with. Reloading (vs. in-place patching) keeps the
+  // fully-rendered DOM in lockstep with the canonical server view.
+  window.__lunchSavedAt = {{ .State.SavedAt }};
+  (function pollLunchState() {
+    setInterval(function () {
+      fetch('/api/lunch/state', { credentials: 'omit' })
+        .then(function (r) { return r.ok ? r.json() : null; })
+        .then(function (s) {
+          if (s && typeof s.savedAt === 'number' &&
+              s.savedAt > (window.__lunchSavedAt || 0)) {
+            window.location.reload();
+          }
+        })
+        .catch(function () { /* offline / CORS / 5xx -- silent retry */ });
+    }, 60 * 1000);
+  })();
 })();
 </script>
 </body>

@@ -53,12 +53,16 @@ const (
 )
 
 // Allowed origins for CORS. The Tampermonkey userscript runs on
-// *.pathao.com (HTTPS) while the widget page is served from
-// <your-domain> (also HTTPS). Mixed-content rules require the
-// fetch to be HTTPS, which our userscript enforces explicitly.
+// *.pathao.com or *.pathaohr.live (both HTTPS) while the widget page
+// is served from <your-domain> (also HTTPS). Mixed-content
+// rules require the fetch to be HTTPS, which our userscript enforces
+// explicitly. Keep this list in sync with the @match directives at
+// the top of lunch-tracker.user.js.
 var allowedOrigins = []string{
 	"https://<your-domain>",
 	"https://*.pathao.com",
+	"https://pathaohr.live",
+	"https://*.pathaohr.live",
 	"https://www.google.com", // Chrome new-tab page hosts the userscript
 	"http://localhost",
 	"http://127.0.0.1",
