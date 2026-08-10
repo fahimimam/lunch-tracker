@@ -88,6 +88,7 @@
   .pill.eligible { background: rgba(52, 211, 153, .15); color: var(--good); }
   .pill.passed   { background: rgba(239, 68, 68, .15);  color: var(--bad); }
   .pill.now      { background: rgba(34, 211, 238, .18); color: var(--accent); }
+  .pill.status-ClockedOut { background: rgba(96, 165, 250, .18); color: #93c5fd; }
   .footer {
     margin-top: 22px;
     font-size: 11px;
@@ -157,6 +158,22 @@
     </div>
     <div class="countdown" id="countdown"
          data-target-ms="{{.State.TargetMS}}">--:--:--</div>
+    {{else if eq .State.Status "ClockedOut"}}
+    <div class="row">
+      <span class="label">Clock In</span>
+      <span class="value">{{.State.ClockIn}}</span>
+    </div>
+    <div class="row">
+      <span class="label">Clock Out</span>
+      <span class="value">{{.State.ClockOut}}</span>
+    </div>
+    <div class="row">
+      <span class="label">Hours Worked</span>
+      <span class="value" id="workedToday"
+            data-worked-ms="{{.State.WorkedMS}}">
+        {{if gt .State.WorkedMS 0}}{{formatHMSSimple .State.WorkedMS}}{{else}}--{{end}}
+      </span>
+    </div>
     {{else}}
     <div class="countdown" id="countdown"
          style="font-size: 28px; opacity: 0.65;">{{.State.Message}}</div>
@@ -181,12 +198,13 @@
 
     {{if .Records}}
     <table>
-      <thead><tr><th>Date</th><th>Clock In</th><th>Target Exit</th><th>Leave</th><th>Saved</th></tr></thead>
+      <thead><tr><th>Date</th><th>Clock In</th><th>Clock Out</th><th>Target Exit</th><th>Leave</th><th>Saved</th></tr></thead>
       <tbody>
       {{range $date, $rec := .Records}}
         <tr{{if eq $date $.State.Date}} style="background: rgba(34,211,238,.06);"{{end}}>
           <td>{{$date}}{{if eq $date $.State.Date}} &check;{{end}}</td>
           <td class="num">{{$rec.ClockIn}}</td>
+          <td class="num">{{if $rec.ClockOut}}{{$rec.ClockOut}}{{else}}-{{end}}</td>
           <td class="num">{{targetExitFor $rec}}</td>
           <td class="num">{{if $rec.Leave}}<span style="color:var(--warn);">on leave</span>{{else}}-{{end}}</td>
           <td class="num">{{$rec.SavedAt}}</td>

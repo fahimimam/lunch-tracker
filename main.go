@@ -1,13 +1,14 @@
 // Package main implements a tiny lunch eligibility sync backend.
 //
-// It exposes five HTTP routes:
+// It exposes six HTTP routes:
 //
-//	POST /api/lunch/clockin  - persist the latest clock-in for a date
-//	POST /api/lunch/leave    - mark or clear leave for a date
-//	GET  /api/lunch/state    - canonical state payload (today's variant)
-//	GET  /api/lunch/widget   - dark-mode glassmorphism HTML page
-//	GET  /healthz            - liveness probe
-//	GET  /                   - tiny index page
+//	POST /api/lunch/clockin   - persist the latest clock-in for a date
+//	POST /api/lunch/clockout  - persist a clock-out for a date (merges with clock-in)
+//	POST /api/lunch/leave     - mark or clear leave for a date
+//	GET  /api/lunch/state     - canonical state payload (today's variant)
+//	GET  /api/lunch/widget    - dark-mode glassmorphism HTML page
+//	GET  /healthz             - liveness probe
+//	GET  /                    - tiny index page
 //
 // Everything is implemented against the Go standard library so the
 // binary can be dropped on a VPS with no external dependencies.
@@ -22,6 +23,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -41,6 +43,12 @@ const (
 	// dataFile is the on-disk JSON store for clock-in records.
 	dataFile = "data.json"
 
+	// maxRetainedDays is the on-disk retention window. Every write
+	// prunes entries older than the 5 most-recent dates so data.json
+	// does not grow without bound on the VPS. The widget history
+	// table stays useful while storage stays bounded.
+	maxRetainedDays = 5
+
 	// targetShift is the policy window: 6h 45m after clock-in. It is
 	// kept here for documentation; the same constant lives inside
 	// the embedded JavaScript so the widget math matches the server.
@@ -54,23 +62,26 @@ const (
 
 // Allowed origins for CORS. The Tampermonkey userscript runs on
 // *.pathao.com or *.pathaohr.live (both HTTPS) while the widget page
-// is served from <your-domain> (also HTTPS). Mixed-content
+// is served from the production domain (also HTTPS). Mixed-content
 // rules require the fetch to be HTTPS, which our userscript enforces
-// explicitly. Keep this list in sync with the @match directives at
-// the top of lunch-tracker.user.js.
+// explicitly. The chrome-extension:// wildcard permits the LunchLine
+// MV3 extension to fetch (each install gets a unique origin like
+// chrome-extension://abcdefgh...); the wildcard is safe because the
+// extension runs locally and only uses the URL we ship.
 var allowedOrigins = []string{
-	"https://<your-domain>",
+	"https://fahimimam.sytes.net",
 	"https://*.pathao.com",
 	"https://pathaohr.live",
 	"https://*.pathaohr.live",
 	"https://www.google.com", // Chrome new-tab page hosts the userscript
 	"http://localhost",
 	"http://127.0.0.1",
+	"chrome-extension://*",
 }
 
 // statusNotClockedIn / statusClockedIn / statusEligible / statusOnLeave
-// / statusWeekend are the canonical stateResponse.Status values.
-// They are also the strings the widget template and the userscript
+// / statusWeekend / statusClockedOut are the canonical stateResponse.Status
+// values. They are also the strings the widget template and the userscript
 // branch on, so do not rename them without updating both surfaces.
 const (
 	statusNotClockedIn = "NotClockedIn"
@@ -78,6 +89,7 @@ const (
 	statusEligible     = "Eligible"
 	statusOnLeave      = "OnLeave"
 	statusWeekend      = "Weekend"
+	statusClockedOut   = "ClockedOut"
 )
 
 // ---------------------------------------------------------------------------
@@ -86,11 +98,17 @@ const (
 
 // ClockIn is the unit of persistence: a date plus its associated
 // 12-hour formatted clock-in time as it appears in the Pathao UI.
+//
+// ClockOut is optional: it is set by the userscript when the user
+// presses the "Clock out" button. The server never derives it from
+// any external signal -- it is whatever wall-clock time the user
+// recorded at the moment of click.
 type ClockIn struct {
-	Date    string `json:"date"`    // YYYY-MM-DD (local)
-	ClockIn string `json:"clockIn"` // hh:mm:ss AM/PM
-	SavedAt int64  `json:"savedAt"` // unix epoch seconds (server side)
-	Leave   bool   `json:"leave"`   // true when the user is on leave that day
+	Date     string `json:"date"`     // YYYY-MM-DD (local)
+	ClockIn  string `json:"clockIn"`  // hh:mm:ss AM/PM
+	ClockOut string `json:"clockOut"` // hh:mm:ss AM/PM, "" when not clocked out yet
+	SavedAt  int64  `json:"savedAt"`  // unix epoch seconds (server side)
+	Leave    bool   `json:"leave"`    // true when the user is on leave that day
 }
 
 // Store is a goroutine-safe map from YYYY-MM-DD -> latest ClockIn.
@@ -153,9 +171,28 @@ func (s *Store) Set(rec ClockIn) error {
 	s.mu.Lock()
 	rec.SavedAt = time.Now().Unix()
 	s.records[rec.Date] = rec
+	pruneOldRecordsLocked(s.records)
 	s.mu.Unlock()
 
 	return s.flushLocked()
+}
+
+// pruneOldRecordsLocked drops everything outside the maxRetainedDays
+// most-recent dates. Date strings are YYYY-MM-DD so a lexical sort is
+// also chronological. Caller must hold s.mu (write).
+func pruneOldRecordsLocked(records map[string]ClockIn) {
+	if len(records) <= maxRetainedDays {
+		return
+	}
+	dates := make([]string, 0, len(records))
+	for d := range records {
+		dates = append(dates, d)
+	}
+	sort.Strings(dates)
+	cutoff := len(dates) - maxRetainedDays
+	for _, d := range dates[:cutoff] {
+		delete(records, d)
+	}
 }
 
 // flushLocked writes the in-memory map atomically: encode to a
@@ -249,6 +286,10 @@ func targetExitFor(rec ClockIn) string {
 	return ci.Add(targetShift).Format("3:04:05 PM")
 }
 
+// (clock-out parsing shares parseClockInAt since the wire format is
+// identical: hh:mm:ss AM/PM. The variant is only the field name in
+// the ClockIn struct, not a different format.)
+
 // ---------------------------------------------------------------------------
 // HTTP layer
 // ---------------------------------------------------------------------------
@@ -260,7 +301,8 @@ type server struct {
 
 func newServer(store *Store) *server {
 	funcs := template.FuncMap{
-		"targetExitFor": targetExitFor,
+		"targetExitFor":   targetExitFor,
+		"formatHMSSimple": formatHMSSimple,
 	}
 	return &server{
 		store: store,
@@ -271,6 +313,7 @@ func newServer(store *Store) *server {
 func (s *server) routes() *http.ServeMux {
 	mux := http.NewServeMux()
 	mux.HandleFunc("POST /api/lunch/clockin", s.handleClockIn)
+	mux.HandleFunc("POST /api/lunch/clockout", s.handleClockOut)
 	mux.HandleFunc("GET /api/lunch/state", s.handleState)
 	mux.HandleFunc("POST /api/lunch/leave", s.handleLeave)
 	mux.HandleFunc("GET /api/lunch/widget", s.handleWidget)
@@ -312,13 +355,18 @@ func matchOrigin(pattern, origin string) bool {
 	if pattern == origin {
 		return true
 	}
-	if strings.HasPrefix(pattern, "https://*.") {
-		suffix := strings.TrimPrefix(pattern, "https://*.")
-		return strings.HasSuffix(origin, "."+suffix) || origin == suffix
+	// Schema-agnostic "scheme://*." matcher. Covers https://*.x,
+	// http://*.x, and chrome-extension://* (no dot suffix), and
+	// anything else introduced in the future.
+	if rest, ok := strings.CutPrefix(pattern, "chrome-extension://*"); ok {
+		_ = rest
+		return strings.HasPrefix(origin, "chrome-extension://")
 	}
-	if strings.HasPrefix(pattern, "http://*.") {
-		suffix := strings.TrimPrefix(pattern, "http://*.")
-		return strings.HasSuffix(origin, "."+suffix) || origin == suffix
+	if rest, ok := strings.CutPrefix(pattern, "https://*."); ok {
+		return strings.HasSuffix(origin, "."+rest) || origin == rest
+	}
+	if rest, ok := strings.CutPrefix(pattern, "http://*."); ok {
+		return strings.HasSuffix(origin, "."+rest) || origin == rest
 	}
 	if strings.HasPrefix(pattern, "http://") {
 		return strings.HasPrefix(origin, pattern)
@@ -351,6 +399,75 @@ func decodeJSON(w http.ResponseWriter, r *http.Request, dst any) bool {
 	return true
 }
 
+// handleClockOut persists a clock-out for a date. It merges with any
+// existing record so a previously-recorded clock-in and/or Leave flag
+// is preserved. The body is JSON: {"date":"YYYY-MM-DD",
+// "clockOut":"hh:mm:ss AM/PM"}. A missing clockOut (or one that fails
+// to parse) is rejected with HTTP 400 -- we never silently store an
+// empty string, because an empty ClockOut in storage is the signal
+// the widget uses to decide whether to show "worked today".
+func (s *server) handleClockOut(w http.ResponseWriter, r *http.Request) {
+	defer r.Body.Close()
+
+	var body struct {
+		Date     string `json:"date"`
+		ClockOut string `json:"clockOut"`
+	}
+	if !decodeJSON(w, r, &body) {
+		return
+	}
+	if _, err := time.Parse("2006-01-02", body.Date); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "date must be YYYY-MM-DD"})
+		return
+	}
+	if _, err := parseClockInAt(body.ClockOut, time.Now()); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+		return
+	}
+
+	// Merge with the existing record so we don't blow away the
+	// clock-in or Leave flag.
+	snap := s.store.Snapshot()
+	existing, hasExisting := snap[body.Date]
+	rec := ClockIn{
+		Date:     body.Date,
+		ClockIn:  existing.ClockIn,
+		ClockOut: body.ClockOut,
+		Leave:    existing.Leave,
+	}
+	if !hasExisting || rec.ClockIn == "" {
+		// Defensive: a clock-out without a clock-in would yield a
+		// negative WorkedMS. Reject it instead of storing garbage.
+		writeJSON(w, http.StatusBadRequest, map[string]string{
+			"error": "cannot clock out without a prior clock-in for " + body.Date,
+		})
+		return
+	}
+
+	if err := s.store.Set(rec); err != nil {
+		log.Printf("store.Set(clockout): %v", err)
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "persistence failure"})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":     true,
+		"savedAt": time.Now().Unix(),
+		"record": rec,
+	})
+}
+
+// clockInFutureSlack is how far past "now" we still accept a
+// clock-in. The HRMS page sometimes shows a stale "Checked In"
+// text from a prior day, and the userscript faithfully POSTs it
+// for today's date. Capping the slack at +15 minutes means a
+// "1:15 PM" record for an 11:00 AM today is rejected, but a "9:01
+// AM" record at 9:02 AM still lands (the few seconds it takes
+// the page to render is genuinely fine). The same slack is also
+// used by computeState to ignore stale records that pre-date the
+// guard — a legacy "1:15 PM" record stored before the guard was
+// added would otherwise still show as "ClockedIn" today.
+const clockInFutureSlack = 15 * time.Minute
+
 // handleClockIn persists the latest clock-in for a date.
 func (s *server) handleClockIn(w http.ResponseWriter, r *http.Request) {
 	defer r.Body.Close()
@@ -360,12 +477,39 @@ func (s *server) handleClockIn(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if _, err := time.Parse("2006-01-02", rec.Date); err != nil {
+	date, err := time.Parse("2006-01-02", rec.Date)
+	if err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "date must be YYYY-MM-DD"})
 		return
 	}
-	if _, err := parseClockIn(rec.ClockIn); err != nil {
+	ci, err := parseClockIn(rec.ClockIn)
+	if err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+		return
+	}
+
+	// Reject clock-ins that are noticeably in the future relative to
+	// the server's wall-clock. The HRMS page sometimes shows a stale
+	// "Checked In" text from the previous day; without this guard the
+	// userscript would happily store a 1:15 PM record for an 11:00 AM
+	// today. Manual clock-ins from the popup use the current time so
+	// they always pass.
+	now := time.Now()
+	if ci.After(now.Add(clockInFutureSlack)) {
+		writeJSON(w, http.StatusBadRequest, map[string]string{
+			"error": fmt.Sprintf("clock-in %s is in the future (now=%s); refusing to store a stale or fake record",
+				rec.ClockIn, now.Format("3:04:05 PM")),
+		})
+		return
+	}
+
+	// Sanity: if the date is the future, reject. Past dates are
+	// allowed (the HRMS userscript may back-fill if the user opens
+	// the page after a missed day).
+	if date.After(now) {
+		writeJSON(w, http.StatusBadRequest, map[string]string{
+			"error": "cannot clock in for a future date",
+		})
 		return
 	}
 
@@ -408,11 +552,14 @@ func (s *server) handleWidget(w http.ResponseWriter, r *http.Request) {
 // widget both consume this shape; adding fields here is backwards
 // compatible.
 type stateResponse struct {
-	Status    string `json:"status"`     // NotClockedIn | ClockedIn | Eligible | OnLeave | Weekend
+	Status    string `json:"status"`     // NotClockedIn | ClockedIn | Eligible | OnLeave | Weekend | ClockedOut
 	Date      string `json:"date"`       // YYYY-MM-DD evaluated in the server's local TZ
 	ClockIn   string `json:"clockIn"`    // hh:mm:ss AM/PM, "" when not clocked in
+	ClockOut  string `json:"clockOut"`   // hh:mm:ss AM/PM, "" when not clocked out yet
 	Target    string `json:"targetExit"` // hh:mm:ss AM/PM, "" when not clocked in
 	TargetMS  int64  `json:"targetMs"`   // unix ms of clockIn + 6h45m; 0 when no clock-in
+	ClockOutMS int64 `json:"clockOutMs"` // unix ms of clock-out; 0 when not clocked out yet
+	WorkedMS  int64  `json:"workedMs"`   // ms from clock-in to clock-out (or to "now" while clocked in); 0 when no clock-in
 	SavedAt   int64  `json:"savedAt"`    // unix seconds of the most recent record
 	Eligible  bool   `json:"eligible"`   // now >= clockIn + 6h45m
 	Weekend   bool   `json:"weekend"`    // Fri(off) or Sat); Sun is a workday
@@ -436,6 +583,10 @@ func isPathaoWeekend(t time.Time) bool {
 // store snapshot and the moment in time the caller cares about.
 // Centralising this logic keeps /api/lunch/state, the userscript
 // poll path, and the widget HTML all perfectly aligned.
+//
+// When a clock-out is recorded, the variant flips to ClockedOut and
+// WorkedMS is frozen at the clock-out instant so the widget can show
+// "Xh Ym worked today" without drifting across the page lifetime.
 func computeState(snap map[string]ClockIn, now time.Time) stateResponse {
 	date := now.Format("2006-01-02")
 	rec, ok := snap[date]
@@ -453,6 +604,7 @@ func computeState(snap map[string]ClockIn, now time.Time) stateResponse {
 		out.Message = "Off day — enjoy!"
 		if ok {
 			out.ClockIn = rec.ClockIn
+			out.ClockOut = rec.ClockOut
 			out.SavedAt = rec.SavedAt
 			out.Leave = rec.Leave
 		}
@@ -478,11 +630,54 @@ func computeState(snap map[string]ClockIn, now time.Time) stateResponse {
 		out.Message = "Stored clock-in is malformed: " + err.Error()
 		return out
 	}
+
+	// Defensive read: if a stored clock-in for today is in the
+	// future relative to "now" (typical when the HRMS userscript
+	// briefly POSTed yesterday's stale "Checked In" text for the
+	// new day), treat the day as NotClockedIn instead of reporting
+	// a bogus countdown. Records older than today are exempt — a
+	// back-filled clock-in from a previous day may legitimately
+	// appear "in the future" relative to today's wall-clock.
+	if date == now.Format("2006-01-02") && ci.After(now.Add(clockInFutureSlack)) {
+		out.Status = statusNotClockedIn
+		out.Message = "Stored clock-in is in the future; ignoring"
+		return out
+	}
+
 	target := ci.Add(targetShift)
 	out.ClockIn = rec.ClockIn
 	out.Target = target.Format("3:04:05 PM")
 	out.TargetMS = target.UnixMilli()
 	out.SavedAt = rec.SavedAt
+
+	// If the user has clocked out, freeze WorkedMS at the clock-out
+	// instant and report the ClockedOut variant. We do not show
+	// WorkedMS for still-clocked-in days: per spec the widget only
+	// surfaces "hours worked" once the day has actually ended.
+	if co := rec.ClockOut; co != "" {
+		out.ClockOut = co
+		coTime, perr := parseClockInAt(co, now)
+		if perr != nil {
+			// The stored clock-out is unparseable. Surface the error
+			// and stop here so the rest of the function does not
+			// overwrite our Message with a countdown string. We stay
+			// in statusClockedIn so the widget still shows the
+			// existing clock-in/target data instead of pretending the
+			// day has neither clock-in nor clock-out.
+			out.Status = statusClockedIn
+			out.Message = "Stored clock-out is malformed: " + perr.Error()
+			return out
+		}
+		out.ClockOutMS = coTime.UnixMilli()
+		worked := coTime.Sub(ci)
+		if worked < 0 {
+			worked = 0
+		}
+		out.WorkedMS = worked.Milliseconds()
+		out.Status = statusClockedOut
+		out.Message = fmt.Sprintf("Clocked out — worked %s today", formatHMSSimple(worked))
+		return out
+	}
 
 	if now.Before(target) {
 		rem := target.Sub(now)
@@ -497,6 +692,27 @@ func computeState(snap map[string]ClockIn, now time.Time) stateResponse {
 		out.Message = "Eligible for lunch — step away!"
 	}
 	return out
+}
+
+// formatHMSSimple renders a duration as "Xh YYm" (no seconds) so the
+// "worked today" line stays compact. Seconds are suppressed because
+// once a day has ended we don't need second-level precision.
+func formatHMSSimple(d time.Duration) string {
+	if d < 0 {
+		d = 0
+	}
+	total := int(d / time.Second)
+	h := total / 3600
+	m := (total % 3600) / 60
+	return fmt.Sprintf("%dh %02dm", h, m)
+}
+
+// formatHMSSimpleTemplate bridges the int64-ms view of WorkedMS in
+// the stateResponse into the time.Duration that formatHMSSimple
+// expects. The template guards on `{{if gt .State.WorkedMS 0}}`,
+// so this helper can assume a positive input.
+func formatHMSSimpleTemplate(ms int64) string {
+	return formatHMSSimple(time.Duration(ms) * time.Millisecond)
 }
 
 // handleState returns the current state for `time.Now()` in the
@@ -569,6 +785,7 @@ func (s *server) handleIndex(w http.ResponseWriter, r *http.Request) {
 <ul>
   <li><a href="/api/lunch/widget">/api/lunch/widget</a></li>
   <li>POST /api/lunch/clockin</li>
+  <li>POST /api/lunch/clockout</li>
   <li>GET /healthz</li>
 </ul>`)
 }

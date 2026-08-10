@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         HRMS Lunch Eligibility Tracker (Inline Section)
 // @namespace    hrms.lunch.tracker
-// @version      4.0.5
-// @description  Appends a live lunch-eligibility section to the bottom of Pathao HRMS, counting down until 6h 45m of clock-in time. Silent cloud sync to https://<your-domain>/api/lunch/clockin so the LunchLine widget stays in sync. The sync is retried every 60s while the countdown is active so a transient failure never leaves the widget out of date.
+// @version      4.1.0
+// @description  Appends a live lunch-eligibility section to the bottom of Pathao HRMS, counting down until 6h 45m of clock-in time. Silent cloud sync to https://fahimimam.sytes.net/api/lunch/clockin so the LunchLine widget stays in sync. The sync is retried every 60s while the countdown is active so a transient failure never leaves the widget out of date. Adds a "Clock out" button that records the user's wall-clock clock-out time and freezes the section until midnight.
 // @author       fahimimam
 // @match        *://*.pathao.com/*
 // @match        *://*.pathaohr.live/*
@@ -12,7 +12,7 @@
 // @grant        GM_getValue
 // @grant        GM_addStyle
 // @grant        GM_xmlhttpRequest
-// @connect      <your-domain>
+// @connect      fahimimam.sytes.net
 // @noframes
 // ==/UserScript==
 
@@ -23,18 +23,26 @@
  *    1. Watch the "Checked In" <span> sibling of <h6>Checked In</h6>.
  *    2. When a clock-in is found, render (and live-update) a section at the
  *       end of <body> showing elapsed time vs. the 6h 45m lunch-eligibility
- *       threshold. The section surfaces one of five variants:
+ *       threshold. The section surfaces one of six variants:
  *         weekend       — Fri/Sat/Sun, no countdown, no actions
  *         onLeave       — user marked today as leave
  *         notAtOffice   — weekday, no clock-in yet, no leave marked
  *         clockedIn     — counting down toward 6h 45m
  *         eligible      — threshold reached
+ *         clockedOut    — user pressed "Clock out"; section is frozen,
+ *                         the LunchLine widget shows hours worked today
  *    3. A single "Mark on leave" / "Clear leave" button is shown for the
  *       non-weekend variants, so the user can flip their leave state without
  *       leaving the page.
- *    4. A midnight timer re-renders the section at local 00:00 so the
- *       displayed date and leave flag stay correct across days.
- *    5. When a fresh clock-in is observed we silently POST to
+ *    4. A "Clock out" button is shown alongside the leave button while the
+ *       user is clockedIn or eligible. Clicking it captures the current
+ *       wall-clock time, POSTs to /api/lunch/clockout, and switches the
+ *       section into the clockedOut variant. The freeze holds until the
+ *       midnight timer fires and clears the local clock-out flag.
+ *    5. A midnight timer re-renders the section at local 00:00 so the
+ *       displayed date, leave flag, and clocked-out state stay correct
+ *       across days.
+ *    6. When a fresh clock-in is observed we silently POST to
  *       /api/lunch/clockin so the standalone LunchLine widget stays in sync.
  *       The first POST fires ~1.5s after detection. If it fails (network
  *       blip, CORS misconfig, backend hiccup), we re-try every 60s while
@@ -57,6 +65,17 @@
  *      silently failed (e.g. CORS, network, backend hiccup).
  *    - visibilitychange now kicks scheduleSync() too, so syncing after
  *      returning to a backgrounded tab does not depend on a DOM mutation.
+ *
+ *  Changed in 4.1.0:
+ *    - Added a "Clock out" button to the inline section. Clicking it
+ *      records the user's wall-clock time and POSTs to
+ *      /api/lunch/clockout, switching the section into a frozen
+ *      "clocked out" variant until the midnight reset. The LunchLine
+ *      widget surfaces "hours worked today" once it sees ClockedOut
+ *      in the state response.
+ *    - Added a local clock-out flag (GM_setValue) so the variant
+ *      survives a page reload within the same day. The flag is
+ *      cleared at midnight exactly like the leave flag.
  */
 
 (function () {
@@ -65,8 +84,9 @@
   // ---------------------------------------------------------------------
   // Configuration
   // ---------------------------------------------------------------------
-  const SYNC_ENDPOINT    = 'https://<your-domain>/api/lunch/clockin';
-  const LEAVE_ENDPOINT   = 'https://<your-domain>/api/lunch/leave';
+  const SYNC_ENDPOINT    = 'https://fahimimam.sytes.net/api/lunch/clockin';
+  const CLOCKOUT_ENDPOINT = 'https://fahimimam.sytes.net/api/lunch/clockout';
+  const LEAVE_ENDPOINT   = 'https://fahimimam.sytes.net/api/lunch/leave';
   const TARGET_MS        = (6 * 60 + 45) * 60 * 1000; // 6h 45m
   const SECTION_ID       = 'lunch-tracker-section-9f21';
   const POLL_INTERVAL_MS = 1000;
@@ -149,6 +169,7 @@
     }
     #${SECTION_ID} .pill.eligible  { background: rgba(125,249,194,0.18); color: #1f7a55; }
     #${SECTION_ID} .pill.clockedin { background: rgba(255,184,107,0.18); color: #8a4a14; }
+    #${SECTION_ID} .pill.clockedout{ background: rgba(96,165,250,0.20);  color: #1e3a8a; }
     #${SECTION_ID} .pill.weekend   { background: rgba(160,132,232,0.22); color: #4a3a8a; }
     #${SECTION_ID} .pill.leave     { background: rgba(244,114,182,0.22); color: #8a2c66; }
     #${SECTION_ID} .pill.idle      { background: rgba(160,160,180,0.18); color: #4a4a5a; }
@@ -195,6 +216,7 @@
     let midnightTimer    = null;
     let currentVariant   = null;
     let currentClockIn   = null; // Date | null
+    let pendingClockOut  = null; // Date | null: set while a POST is in flight
 
     const todayKey = () => new Date().toLocaleDateString('en-CA'); // YYYY-MM-DD
 
@@ -234,8 +256,11 @@
     function scheduleMidnightReset() {
       if (midnightTimer) clearTimeout(midnightTimer);
       midnightTimer = setTimeout(() => {
-        // Drop yesterday's leave flag if it was set; the new day starts fresh.
+        // Drop yesterday's leave + clock-out flags if they were set;
+        // the new day starts fresh.
         setLocalLeaveFlag('');
+        setLocalClockOutFlag('');
+        pendingClockOut = null;
         tryInitFromDOM(true);
         scheduleMidnightReset();
       }, msUntilNextMidnight());
@@ -293,11 +318,48 @@
       } catch (e) { /* GM unavailable */ }
     }
 
+    // getLocalClockOutFlag returns the local wall-clock time the user
+    // recorded for today's clock-out, or "" if not clocked out today.
+    // We persist a plain 12-hour formatted string so the section can
+    // re-render correctly across an HRMS page reload within the same
+    // day. Like the leave flag, it is wiped by the midnight reset.
+    function getLocalClockOutFlag() {
+      try {
+        const v = GM_getValue('lunchTracker:clockOutFor', '');
+        // Stored as "<YYYY-MM-DD>|<hh:mm:ss AM/PM>"; we only return
+        // the time portion if the date matches today.
+        const pipe = v.indexOf('|');
+        if (pipe < 0) return '';
+        const d = v.slice(0, pipe);
+        const t = v.slice(pipe + 1);
+        return d === todayKey() ? t : '';
+      } catch (e) { return ''; }
+    }
+    function setLocalClockOutFlag(timeStr) {
+      try {
+        if (timeStr) GM_setValue('lunchTracker:clockOutFor', `${todayKey()}|${timeStr}`);
+        else         GM_setValue('lunchTracker:clockOutFor', '');
+      } catch (e) { /* GM unavailable */ }
+    }
+
     // Decide which variant should be rendered right now.
+    //
+    // The clock-out flag is consulted *before* the clock-in signal:
+    // if we recorded a clock-out earlier today, we stay in the
+    // frozen ClockedOut variant even if the Pathao HRMS DOM briefly
+    // disappears (e.g. mid-navigation). The DOM-clock-in case still
+    // wins for fresh days because the flag is cleared at midnight.
     function decideVariant(clockInDate) {
       if (isPathaoWeekend()) return { kind: 'weekend' };
       if (getLocalLeaveFlag() === todayKey()) return { kind: 'onLeave' };
       if (!clockInDate) return { kind: 'notAtOffice' };
+      const coFlag = getLocalClockOutFlag();
+      if (coFlag) {
+        // Reconstruct a Date from the stored 12-hour string so the
+        // frozen section can keep showing the wall-clock clock-out.
+        const coDate = parseClockInText(coFlag);
+        if (coDate) return { kind: 'clockedOut', clockIn: clockInDate, clockOut: coDate };
+      }
       return { kind: 'countdown', clockIn: clockInDate };
     }
 
@@ -332,7 +394,13 @@
     function setStatus(text, pill) {
       const sec = createSection();
       const el = sec.querySelector('[data-lunch-status]');
-      // Wipe any old pill before assigning text so the heading stays clean.
+      // Skip the DOM mutation when nothing changed -- the per-second
+      // ticker would otherwise rebuild the pill every tick even when
+      // the text+pill are identical (e.g. within a single second).
+      const pillKey = pill ? `${pill.kind}|${pill.label}` : '';
+      if (el.dataset.renderedText === text && el.dataset.renderedPill === pillKey) return;
+      el.dataset.renderedText = text;
+      el.dataset.renderedPill = pillKey;
       el.querySelectorAll('.pill').forEach((n) => n.remove());
       el.textContent = text;
       if (pill) {
@@ -345,6 +413,8 @@
     function setMeta(text) {
       const sec = createSection();
       const el = sec.querySelector('[data-lunch-meta]');
+      if (el.dataset.renderedText === text) return;
+      el.dataset.renderedText = text;
       el.textContent = text;
     }
     function clearActions() {
@@ -374,16 +444,36 @@
     function renderCountdown(clockInDate) {
       currentVariant = 'countdown';
       currentClockIn = clockInDate;
+      updateCountdownText(clockInDate);
+      renderActionButtons();
+    }
+
+    // updateCountdownText is the cheap per-second refresh used by
+    // the ticker. It only touches the status + meta text; it does
+    // NOT rebuild the action buttons (those only need to render
+    // once when the variant enters).
+    function updateCountdownText(clockInDate) {
       const { elapsed, remaining, eligible } = formatHMSSince(clockInDate);
       if (eligible) {
         setStatus('Eligible for lunch', { kind: 'eligible', label: 'Eligible' });
         setMeta(`Clocked in ${elapsed} ago — you've crossed the 6h 45m threshold.`);
-        clearActions();
       } else {
         setStatus('Counting down', { kind: 'clockedin', label: 'Clocked In' });
         setMeta(`Clocked in ${elapsed} ago · eligible in ${remaining}`);
-        renderLeaveButton(false);
       }
+    }
+
+    // renderClockedOut freezes the section: no tick, no button to
+    // clock out again (the day is done). The LunchLine widget reads
+    // the same record and renders "hours worked today" there.
+    function renderClockedOut(clockInDate, clockOutDate) {
+      currentVariant = 'clockedOut';
+      currentClockIn = clockInDate;
+      const worked = msToHMS(Math.max(0, clockOutDate.getTime() - clockInDate.getTime()));
+      const coStr = dateToAmPmString(clockOutDate);
+      setStatus('Clocked out', { kind: 'clockedout', label: 'Clocked Out' });
+      setMeta(`Clocked out at ${coStr} · worked ${worked} today. See LunchLine widget for the live count.`);
+      clearActions();
     }
 
     // renderLeaveButton(clear) renders the appropriate leave-toggle
@@ -409,16 +499,42 @@ function renderLeaveButton(clear) {
       wrap.appendChild(btn);
     }
 
+    // renderActionButtons renders the leave + clock-out buttons
+    // side-by-side. Used while the user is clockedIn or eligible.
+    // The leave button delegates to renderLeaveButton so the two
+    // stay in lockstep; the clock-out button is the only new piece.
+    // The clock-out button is disabled while a POST is in flight so a
+    // double-click doesn't double-record.
+    function renderActionButtons() {
+      renderLeaveButton(false);
+      const wrap = createSection().querySelector('[data-lunch-actions]');
+      const clockOutBtn = document.createElement('button');
+      clockOutBtn.type = 'button';
+      clockOutBtn.textContent = 'Clock out';
+      clockOutBtn.dataset.action = 'clockout';
+      if (pendingClockOut) clockOutBtn.disabled = true;
+      clockOutBtn.addEventListener('click', function () {
+        // Pathao HRMS does not expose a "Checked Out" signal we can
+        // read, so the user owns the click and we record their
+        // wall-clock time at the moment of confirmation.
+        clickClockOut(clockOutBtn);
+      });
+      wrap.appendChild(clockOutBtn);
+    }
+
     // -----------------------------------------------------------------
     // Ticking: every second while the countdown variant is active,
     // refresh the elapsed/remaining text without re-rendering the rest.
+    // The clockedOut variant is frozen, so the ticker is a no-op for
+    // it (we still keep the timer running to keep the code path
+    // simple -- the branch is one boolean check).
     // -----------------------------------------------------------------
     let tickTimer = null;
     function startTicking() {
       if (tickTimer) return;
       tickTimer = setInterval(() => {
         if (currentVariant !== 'countdown' || !currentClockIn) return;
-        renderCountdown(currentClockIn);
+        updateCountdownText(currentClockIn);
       }, 1000);
     }
 
@@ -493,6 +609,69 @@ function renderLeaveButton(clear) {
     }
 
     // -----------------------------------------------------------------
+    // Clock-out flow
+    //
+    // clickClockOut captures the user's wall-clock at the moment of
+    // click and POSTs to /api/lunch/clockout. We optimistically
+    // flip into the ClockedOut variant as soon as the local flag is
+    // persisted (so a slow / failing network doesn't leave the user
+    // staring at an active "Clock out" button) and let the POST
+    // happen in the background. If the POST fails we surface an
+    // inline message but keep the local freeze -- the user can
+    // decide whether to retry by reloading the page (the local flag
+    // means the section will not flip back to countdown).
+    // -----------------------------------------------------------------
+    function clickClockOut(btn) {
+      if (pendingClockOut) return;
+      if (!confirm('Clock out for today?')) return;
+
+      const now = new Date();
+      const timeStr = dateToAmPmString(now);
+      pendingClockOut = now;
+      if (btn) btn.disabled = true;
+
+      // Persist locally first so a page reload within the same day
+      // still renders the frozen variant.
+      setLocalClockOutFlag(timeStr);
+
+      // Flip the section immediately using the local clock-in we
+      // already have.
+      if (currentClockIn) {
+        renderClockedOut(currentClockIn, now);
+      } else {
+        // No clock-in cached locally -- fall through to a DOM read.
+        tryInitFromDOM(true);
+      }
+
+      postClockOut(todayKey(), timeStr);
+    }
+
+    function postClockOut(dateStr, timeStr) {
+      const body = JSON.stringify({ date: dateStr, clockOut: timeStr });
+      GM_xmlhttpRequest({
+        method: 'POST',
+        url: CLOCKOUT_ENDPOINT,
+        headers: { 'Content-Type': 'application/json' },
+        data: body,
+        timeout: 8000,
+        onload: function (resp) {
+          if (resp.status >= 200 && resp.status < 300) {
+            console.info('[LunchTracker] clock-out synced:', timeStr);
+          } else {
+            console.warn('[LunchTracker] clock-out sync failed:', resp.status);
+            setMeta(`Clocked out at ${timeStr} locally, but server replied ${resp.status}. The LunchLine widget may be stale until you reload.`);
+          }
+        },
+        onerror: function () {
+          setMeta(`Clocked out at ${timeStr} locally, but the network call failed. The LunchLine widget may be stale until you reload.`);
+        },
+        ontimeout: function () {
+          setMeta(`Clocked out at ${timeStr} locally, but the request timed out. The LunchLine widget may be stale until you reload.`);
+        },
+      });
+    }
+
+    // -----------------------------------------------------------------
     // Leave POST
     // -----------------------------------------------------------------
     function postLeave(dateStr, clear) {
@@ -538,6 +717,7 @@ function renderLeaveButton(clear) {
         case 'onLeave':     renderOnLeave(); break;
         case 'notAtOffice': renderNotAtOffice(); break;
         case 'countdown':   renderCountdown(v.clockIn); scheduleSync(v.clockIn); break;
+        case 'clockedOut':  renderClockedOut(v.clockIn, v.clockOut); break;
       }
     }
 

@@ -110,8 +110,9 @@ body {
   letter-spacing: 0.06em;
   text-transform: uppercase;
 }
-.pill.eligible  { background: rgba(125, 249, 194, 0.20); color: #7df9c2; }
-.pill.clockedin { background: rgba(255, 184, 107, 0.20); color: #ffb86b; }
+.pill.eligible   { background: rgba(125, 249, 194, 0.20); color: #7df9c2; }
+.pill.clockedin  { background: rgba(255, 184, 107, 0.20); color: #ffb86b; }
+.pill.clockedout { background: rgba(96, 165, 250, 0.20); color: #93c5fd; }
 .pill.idle      { background: rgba(160, 160, 176, 0.20); color: #c8c8d6; }
 .pill.weekend   { background: rgba(125, 249, 194, 0.20); color: #7df9c2; }
 .pill.leave     { background: rgba(192, 132, 252, 0.20); color: #c084fc; }

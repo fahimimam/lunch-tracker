@@ -1,7 +1,7 @@
 /**
  * Lunch Eligibility Badge — Background Service Worker (MV3)
  *
- *   Polls https://<your-domain>/api/lunch/state once per minute via
+ *   Polls https://fahimimam.sytes.net/api/lunch/state once per minute via
  *   chrome.alarms (the only reliable scheduler inside an MV3 service worker,
  *   which is killed after ~30s of inactivity) and projects the result onto
  *   the toolbar via chrome.action.setBadgeText / setBadgeBackgroundColor.
@@ -19,7 +19,7 @@
 
 'use strict';
 
-const DEFAULT_API_BASE    = 'https://<your-domain>';
+const DEFAULT_API_BASE    = 'https://fahimimam.sytes.net';
 const DEFAULT_LUNCH_MIN   = 6 * 60 + 45;       // 405
 const DEFAULT_WEEKEND_DAYS = [5, 6];           // Sat=6, Sun=0  → keep []
 const POLL_ALARM          = 'lunchTracker:poll';
@@ -54,8 +54,19 @@ async function loadConfig() {
     lunchMinutes: DEFAULT_LUNCH_MIN,
     weekendDays: DEFAULT_WEEKEND_DAYS,
   });
+  // Self-heal an old saved apiBase that still points at the
+  // <your-domain> placeholder from the template. Without this, a
+  // user who loaded the extension before the real domain was wired
+  // up would silently keep polling a URL that does not resolve.
+  // Any non-placeholder value is left untouched so a deliberate
+  // override (e.g. a staging URL) is preserved.
+  let apiBase = stored.apiBase || DEFAULT_API_BASE;
+  if (/<your-domain>/.test(apiBase)) {
+    apiBase = DEFAULT_API_BASE;
+    chrome.storage.sync.set({ apiBase }).catch(() => {});
+  }
   cachedConfig = {
-    apiBase: stripTrailingSlash(stored.apiBase || DEFAULT_API_BASE),
+    apiBase: stripTrailingSlash(apiBase),
     lunchMinutes: Number(stored.lunchMinutes) || DEFAULT_LUNCH_MIN,
     weekendDays: Array.isArray(stored.weekendDays) ? stored.weekendDays : DEFAULT_WEEKEND_DAYS,
   };
@@ -95,6 +106,48 @@ async function postLeave() {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({}),
+  });
+  if (!res.ok) throw new Error(`HTTP ${res.status} from ${url}`);
+  return res.json().catch(() => null);
+}
+
+// Manual clock-in / clock-out from the popup. Captures the user's
+// wall-clock time using the popup's local clock (the popup is the
+// surface that requested the action, so it's the most accurate
+// "now" we have). The server's +15m future-slack guard will reject
+// significant clock drift, but a tap-on-the-button will always land
+// inside the slack window.
+function nowAsClockInAmPm() {
+  const d = new Date();
+  let h = d.getHours();
+  const m = String(d.getMinutes()).padStart(2, '0');
+  const s = String(d.getSeconds()).padStart(2, '0');
+  const ampm = h >= 12 ? 'PM' : 'AM';
+  h = h % 12; if (h === 0) h = 12;
+  return `${h}:${m}:${s} ${ampm}`;
+}
+
+async function postClockIn() {
+  const cfg = await loadConfig();
+  const url = `${cfg.apiBase}/api/lunch/clockin`;
+  const body = JSON.stringify({ date: todayLocalISO(), clockIn: nowAsClockInAmPm() });
+  const res = await fetch(url, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body,
+  });
+  if (!res.ok) throw new Error(`HTTP ${res.status} from ${url}`);
+  return res.json().catch(() => null);
+}
+
+async function postClockOut() {
+  const cfg = await loadConfig();
+  const url = `${cfg.apiBase}/api/lunch/clockout`;
+  const body = JSON.stringify({ date: todayLocalISO(), clockOut: nowAsClockInAmPm() });
+  const res = await fetch(url, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body,
   });
   if (!res.ok) throw new Error(`HTTP ${res.status} from ${url}`);
   return res.json().catch(() => null);
@@ -164,6 +217,12 @@ function resolveStatus(state, cfg) {
     if (cfg.weekendDays.includes(wd)) return 'Weekend';
     return 'NotClockedIn';
   }
+
+  // The backend stamps the day "ClockedOut" once the user records a
+  // clock-out. Honor that and skip the live-target override below;
+  // the worked counter is frozen at clock-out, so we don't want to
+  // re-derive "Eligible" from now-vs-target.
+  if (state.clockOut) return 'ClockedOut';
 
   // Override the backend's status if we have a clock-in and the timeout has
   // clearly elapsed since the snapshot was taken.
@@ -330,6 +389,33 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
             await postLeave();
           } catch (e) {
             console.warn('[LunchTracker] leave POST failed:', e);
+          }
+          await pollNow();
+          const cfg = await loadConfig();
+          sendResponse({ ok: true, state: cachedState, config: cfg, resolvedStatus: resolveStatus(cachedState, cfg) });
+          break;
+        }
+        case 'clock-in': {
+          // Returns ok=false on backend rejection (e.g. the +15m
+          // future-slack guard) so the popup can surface the error
+          // rather than silently swallowing it.
+          try {
+            await postClockIn();
+          } catch (e) {
+            sendResponse({ ok: false, error: String(e.message || e) });
+            break;
+          }
+          await pollNow();
+          const cfg = await loadConfig();
+          sendResponse({ ok: true, state: cachedState, config: cfg, resolvedStatus: resolveStatus(cachedState, cfg) });
+          break;
+        }
+        case 'clock-out': {
+          try {
+            await postClockOut();
+          } catch (e) {
+            sendResponse({ ok: false, error: String(e.message || e) });
+            break;
           }
           await pollNow();
           const cfg = await loadConfig();

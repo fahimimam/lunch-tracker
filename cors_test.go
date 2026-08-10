@@ -17,8 +17,8 @@ func TestMatchOrigin(t *testing.T) {
 		want            bool
 	}{
 		// Exact match
-		{"https://<your-domain>", "https://<your-domain>", true},
-		{"https://<your-domain>", "https://other.example.com", false},
+		{"https://fahimimam.sytes.net", "https://fahimimam.sytes.net", true},
+		{"https://fahimimam.sytes.net", "https://other.example.com", false},
 
 		// Wildcard subdomain (suffix match, scheme-agnostic by design)
 		{"https://*.pathao.com", "https://hr.pathao.com", true},
@@ -26,6 +26,12 @@ func TestMatchOrigin(t *testing.T) {
 		{"https://*.pathao.com", "http://hr.pathao.com", true}, // see note above
 		{"https://*.pathao.com", "https://notpathao.com", false},
 		{"https://*.pathao.com", "https://malicious.com/pathao.com", false},
+
+		// Chrome-extension wildcard -- matches any extension ID since
+		// MV3 origins are assigned per-install and we ship the URL.
+		{"chrome-extension://*", "chrome-extension://ogaoilfhjemamcjcfjmiekafkkbeegog", true},
+		{"chrome-extension://*", "chrome-extension://abcdefghijklmnop", true},
+		{"chrome-extension://*", "https://fahimimam.sytes.net", false},
 
 		// Plain http prefix
 		{"http://localhost", "http://localhost:8080", true},
@@ -50,12 +56,13 @@ func TestOriginAllowed(t *testing.T) {
 		origin string
 		want   bool
 	}{
-		{"https://<your-domain>", true},
+		{"https://fahimimam.sytes.net", true},
 		{"https://hr.pathao.com", true},
 		{"https://people.pathao.com", true},
 		{"https://www.google.com", true},
 		{"http://localhost:3000", true},
 		{"http://127.0.0.1:5000", true},
+		{"chrome-extension://ogaoilfhjemamcjcfjmiekafkkbeegog", true},
 		// Negative
 		{"https://evil.example.com", false},
 		{"https://pathao.com.evil.example", false},

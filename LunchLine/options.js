@@ -10,7 +10,7 @@
 'use strict';
 
 const DEFAULTS = {
-  apiBase: 'https://<your-domain>',
+  apiBase: 'https://fahimimam.sytes.net',
   lunchMinutes: 405,
   weekendDays: [5, 6],
 };

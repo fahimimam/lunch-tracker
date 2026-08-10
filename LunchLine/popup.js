@@ -17,6 +17,8 @@
 const root       = document.getElementById('root');
 const refreshBtn = document.getElementById('refresh-btn');
 const leaveBtn   = document.getElementById('leave-btn');
+const clockInBtn = document.getElementById('clock-in-btn');
+const clockOutBtn = document.getElementById('clock-out-btn');
 const optionsBtn = document.getElementById('options-btn');
 
 let state   = null;
@@ -110,6 +112,7 @@ function pillClassFor(status) {
     NotClockedIn: 'idle',
     ClockedIn:    'clockedin',
     Eligible:     'eligible',
+    ClockedOut:   'clockedout',
     OnLeave:      'leave',
     Weekend:      'weekend',
     Error:        'error',
@@ -123,18 +126,30 @@ function statusCopy(status, s) {
       return { headline: 'Counting down…',  meta: 'You\'re clocked in. Lunch eligibility in progress.' };
     case 'Eligible':
       return { headline: 'Eligible for lunch', meta: 'You\'ve crossed the 6h 45m mark. Enjoy!' };
+    case 'ClockedOut':
+      return { headline: 'Clocked out',     meta: 'Day is done. See you tomorrow.' };
     case 'OnLeave':
       return { headline: 'On Leave',        meta: 'Today is marked as on leave.' };
     case 'Weekend':
       return { headline: 'Weekend',         meta: 'No need to clock in today — relax.' };
     case 'NotClockedIn':
-      return { headline: 'Not clocked in',  meta: 'Open the HRMS dashboard to clock in.' };
+      return { headline: 'Not clocked in',  meta: 'Click Clock In to start the lunch countdown.' };
     case 'Error':
-      return { headline: 'Backend unreachable', meta: 'Check your options or try Refresh.' };
+      return { headline: 'Backend unreachable', meta: 'Polling ' + (config.apiBase || '?') + ' — check Options or try Refresh.' };
     case 'Loading':
     default:
       return { headline: 'Loading…',        meta: 'Fetching today\'s state.' };
   }
+}
+
+// Map of status → which action buttons make sense to show.
+function visibleButtons(status) {
+  return {
+    clockIn:  status === 'NotClockedIn' || status === 'Weekend' || status === 'OnLeave' || status === 'Error',
+    clockOut: status === 'ClockedIn' || status === 'Eligible',
+    leave:    status === 'NotClockedIn' || status === 'ClockedIn' || status === 'Eligible',
+    refresh:  true,
+  };
 }
 
 // ---------------------------------------------------------------------------
@@ -162,12 +177,21 @@ function render() {
   } else if (status === 'Eligible' && target) {
     const sinceMs = Math.max(0, Date.now() - target);
     countdownHtml = `<p class="countdown" data-cd="since">${msToHMS(sinceMs)}</p>`;
+  } else if (status === 'ClockedOut' && state && state.workedMs) {
+    // Worked counter is FROZEN at clock-out - clock-in. Do not
+    // tick: the day is done and re-rendering would only add noise.
+    // The backend computes WorkedMS at save time so the popup doesn't
+    // have to re-parse hh:mm:ss AM/PM and subtract.
+    countdownHtml = `<p class="countdown" data-cd="worked">${msToHMS(state.workedMs)}</p>`;
   } else if (status === 'Loading') {
     countdownHtml = `<p class="countdown" data-cd="placeholder">—</p>`;
   }
 
   const clockInRow = state && state.clockIn
     ? `<div class="row"><span class="label">Clocked in</span><span class="val">${state.clockIn}</span></div>`
+    : '';
+  const clockOutRow = state && state.clockOut
+    ? `<div class="row"><span class="label">Clocked out</span><span class="val">${state.clockOut}</span></div>`
     : '';
   const targetRow = target
     ? `<div class="row"><span class="label">Eligible at</span><span class="val">${formatHM(target)}</span></div>`
@@ -184,14 +208,28 @@ function render() {
     ${countdownHtml}
     <p class="meta">${copy.meta}</p>
     ${clockInRow}
+    ${clockOutRow}
     ${targetRow}
     ${dateRow}
   `;
+
+  // Show/hide footer buttons based on what makes sense for the
+  // current status. Hidden buttons don't take layout space (we
+  // toggle the `hidden` attribute on the parent footer).
+  const vis = visibleButtons(status);
+  document.querySelector('.ftr').hidden = !vis.clockIn && !vis.clockOut && !vis.leave && !vis.refresh;
+  clockInBtn.hidden  = !vis.clockIn;
+  clockOutBtn.hidden = !vis.clockOut;
+  leaveBtn.hidden    = !vis.leave;
+  refreshBtn.hidden  = !vis.refresh;
 }
 
 function tick() {
   if (!state || !config) return;
   const status = resolveStatus(state, config);
+  // ClockedOut is frozen: the worked counter is computed once at
+  // render and never advances. Bail before touching the DOM.
+  if (status === 'ClockedOut') return;
   const target = targetExitEpoch(state, config);
   const el = root.querySelector('[data-cd]');
   if (!el) return;
@@ -252,6 +290,52 @@ async function markLeave() {
   }
 }
 
+// Manual clock-in from the popup. Captures the local wall-clock and
+// POSTs it to the backend. On success the SW re-polls and returns
+// the fresh state, which render() then renders with the countdown
+// ticking. On backend rejection (e.g. future-slack guard) we surface
+// the error and let the user retry — they may have hit the button
+// from a clock-skewed machine.
+async function clickClockIn() {
+  if (!confirm('Clock in for now?')) return;
+  clockInBtn.disabled = true;
+  try {
+    const resp = await sendMessage({ type: 'clock-in' });
+    if (!resp || !resp.ok) {
+      alert('Clock in failed: ' + ((resp && resp.error) || 'unknown error'));
+      return;
+    }
+    state  = resp.state;
+    config = resp.config;
+    render();
+    startTick();
+  } catch (err) {
+    alert('Clock in failed: ' + (err.message || err));
+  } finally {
+    clockInBtn.disabled = false;
+  }
+}
+
+async function clickClockOut() {
+  if (!confirm('Clock out for now?')) return;
+  clockOutBtn.disabled = true;
+  try {
+    const resp = await sendMessage({ type: 'clock-out' });
+    if (!resp || !resp.ok) {
+      alert('Clock out failed: ' + ((resp && resp.error) || 'unknown error'));
+      return;
+    }
+    state  = resp.state;
+    config = resp.config;
+    render();
+    // No startTick() for ClockedOut: the worked counter is frozen.
+  } catch (err) {
+    alert('Clock out failed: ' + (err.message || err));
+  } finally {
+    clockOutBtn.disabled = false;
+  }
+}
+
 function openOptions() {
   if (chrome.runtime.openOptionsPage) {
     chrome.runtime.openOptionsPage();
@@ -262,6 +346,8 @@ function openOptions() {
 
 refreshBtn.addEventListener('click', () => load(true));
 leaveBtn.addEventListener('click', markLeave);
+clockInBtn.addEventListener('click', clickClockIn);
+clockOutBtn.addEventListener('click', clickClockOut);
 optionsBtn.addEventListener('click', openOptions);
 
 // Kick it off. We do `get-state` first (instant), then `refresh` to pull
