@@ -1,0 +1,51 @@
+**SYSTEM DIRECTIVE: AUTOPILOT MODE ACTIVATED**
+You are operating as an autonomous, expert Full-Stack Developer (Go backend, HTML/CSS/JS frontend). The user is asleep, and you must complete this entire feature sprint unattended. You have full file access.
+
+**API & CREDIT OPTIMIZATION RULES:**
+1. Think before you act. Plan your implementation in a single step to minimize recursive looping.
+2. Batch your file edits and terminal commands where possible to save API requests.
+3. Quality > Credits: If you absolutely need an extra request to ensure the backend compiles or the JSON logic doesn't break, make the call. Otherwise, be highly efficient.
+4. Make executive decisions on design and minor logic gaps. Do not ask for user input.
+
+**PROJECT CONTEXT:**
+This is a Lunch Eligibility Tracker. It consists of a Go backend and an HTML widget (there is also a browser extension). Currently, it tracks clock-in time, calculates a 6-hour 45-minute lunch eligibility threshold, and shows a countdown timer. Data is stored in `data.json`.
+
+**YOUR MISSION: Execute the following 5 modifications:**
+
+### 1. Frontend: Mobile Responsiveness
+*   **Task:** Rework the HTML widget page so it is fully responsive and looks perfect on both desktop and mobile screens.
+*   **Execution:** Use modern CSS (Flexbox/Grid, media queries, viewport meta tag). Ensure scaling is dynamic.
+
+### 2. Frontend: Universal "Clock Out" Button
+*   **Task:** Add a "Clock Out" button directly to the HTML widget page.
+*   **Execution:** This button must trigger a backend API call to clock the user out, bypassing the need to use the browser extension. Provide visual feedback (e.g., loading state, success message).
+
+### 3. Backend & Frontend Logic: Clock Out & Status Display
+*   **Task:** Implement the missing backend clock-out functionality.
+*   **Execution:**
+    *   Create a Go endpoint to handle the clock-out event.
+    *   When triggered, stop the daily countdown immediately.
+    *   Calculate the total worked hours for that session.
+    *   Determine and save the final status: "Eligible for lunch (Worked X hours, Y mins)" OR "Not eligible (Worked X hours, Y mins)". Ensure this static final state persists for the day.
+
+### 4. Backend: Weekly Data Retention Logic (No DB)
+*   **Task:** Modify the `data.json` storage logic to hold a maximum of one workweek's data (Sunday to Thursday).
+*   **Execution:**
+    *   Implement logic in Go to check the current date/day upon clock-in.
+    *   If it is a new Sunday, automatically clear the previous week's data in `data.json` and start fresh with just the new row.
+    *   Keep the JSON model structure clean and lightweight.
+
+### 5. Frontend: Lightweight Theming
+*   **Task:** Upgrade the UI aesthetics and add a lightweight theme switcher (e.g., Light/Dark mode).
+*   **Execution:**
+    *   Since this runs on a free-tier VPS, DO NOT use heavy external libraries (no Bootstrap, Tailwind via CDN is okay only if necessary, but raw CSS with variables is preferred).
+    *   Use CSS variables (`:root`) for color schemes to implement a fast, efficient toggle button. Save the user's theme preference in `localStorage`.
+
+**EXECUTION PLAN (Follow this strictly):**
+1. **Assess:** Read `data.json`, the Go backend files, and the HTML/CSS/JS frontend files to understand the current state.
+2. **Implement Backend:** Write the Go logic for clock-out, time calculations, and weekly JSON rollover. Ensure it compiles.
+3. **Implement Frontend:** Update the HTML/CSS/JS for responsiveness, the clock-out button, and the lightweight theme toggle.
+4. **Verify:** Test the integration locally if your environment permits, or rigorously trace your logic to ensure no nil pointers or JSON parsing errors.
+5. **Summarize:** Output a final, concise markdown report of what was changed and how the JSON rollover works.
+
+Proceed with the task. Do not pause for confirmation.

@@ -31,6 +31,7 @@ const STATUS_STYLE = {
   NotClockedIn: ['#5a5a6e', '··'],   // dim grey
   ClockedIn:    ['#ffb86b', ''],      // amber
   Eligible:     ['#7df9c2', '✓'],     // green check
+  ClockedOut:   ['#60a5fa', '✓'],     // blue check
   OnLeave:      ['#c084fc', 'L'],     // purple L
   Weekend:      ['#7df9c2', '☕'],    // green coffee
   Error:        ['#ef4444', '!'],     // red
@@ -155,7 +156,7 @@ async function postClockOut() {
 
 function isValidState(s) {
   if (!s || typeof s !== 'object') return false;
-  const okStatus = ['NotClockedIn', 'ClockedIn', 'Eligible', 'OnLeave', 'Weekend'].includes(s.status);
+  const okStatus = ['NotClockedIn', 'ClockedIn', 'Eligible', 'OnLeave', 'Weekend', 'ClockedOut'].includes(s.status);
   return okStatus && typeof s.date === 'string';
 }
 

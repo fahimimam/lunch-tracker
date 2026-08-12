@@ -1,9 +1,11 @@
 package main
 
 import (
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -334,39 +336,53 @@ func TestHandleClockOutRejectsWithoutClockIn(t *testing.T) {
 	}
 }
 
-// Verify data.json stays bounded: writing 7 distinct dates should
-// leave only the 5 most-recent on disk. The on-disk file is the
-// proof of the prune -- not the in-memory snapshot -- because the
-// retention guarantee is the persisted file size.
-func TestStoreRetainsOnlyFiveMostRecentDays(t *testing.T) {
+// Verify data.json stays bounded to the current Pathao workweek
+// (Sunday -> Thursday, at most maxRetainedDays entries). Writing any
+// date that pre-dates the most-recent Sunday must drop it; entries
+// from this week are kept.
+func TestStoreRetainsOnlyCurrentWorkweek(t *testing.T) {
+	// Pin the server TZ so the test is deterministic across CI hosts.
+	originalLocal := time.Local
+	defer func() { time.Local = originalLocal }()
+	dhaka, err := time.LoadLocation("Asia/Dhaka")
+	if err != nil {
+		t.Skipf("Asia/Dhaka unavailable: %v", err)
+	}
+	time.Local = dhaka
+
 	store, err := NewStore(filepath.Join(t.TempDir(), "data.json"))
 	if err != nil {
 		t.Fatalf("NewStore: %v", err)
 	}
 
-	// Write 7 contiguous dates; the oldest 2 should be pruned.
-	for i := 0; i < 7; i++ {
-		d := time.Date(2026, 8, 1+i, 0, 0, 0, 0, time.UTC).Format("2006-01-02")
+	// Seed a "previous workweek" record -- Aug 6 is a Thursday, but
+	// the week before the most-recent Sunday (Aug 9).
+	if err := store.Set(ClockIn{
+		Date:    "2026-08-06",
+		ClockIn: "9:00:00 AM",
+	}); err != nil {
+		t.Fatalf("seed Set: %v", err)
+	}
+
+	// Now write five records that all fall in the current week
+	// (Aug 9..13). The Aug 6 record must be wiped by the rollover.
+	for _, d := range []string{"2026-08-09", "2026-08-10", "2026-08-11", "2026-08-12", "2026-08-13"} {
 		if err := store.Set(ClockIn{Date: d, ClockIn: "9:00:00 AM"}); err != nil {
 			t.Fatalf("Set(%s): %v", d, err)
 		}
 	}
 
 	snap := store.Snapshot()
-	if len(snap) != maxRetainedDays {
-		t.Errorf("expected %d retained, got %d", maxRetainedDays, len(snap))
+	if _, ok := snap["2026-08-06"]; ok {
+		t.Errorf("expected previous-week record 2026-08-06 to be pruned, but it survived")
 	}
-
-	// The 5 most-recent dates are Aug 3..7; Aug 1 and Aug 2 must be gone.
-	for _, d := range []string{"2026-08-01", "2026-08-02"} {
-		if _, ok := snap[d]; ok {
-			t.Errorf("expected %s to be pruned", d)
-		}
-	}
-	for _, d := range []string{"2026-08-03", "2026-08-04", "2026-08-05", "2026-08-06", "2026-08-07"} {
+	for _, d := range []string{"2026-08-09", "2026-08-10", "2026-08-11", "2026-08-12", "2026-08-13"} {
 		if _, ok := snap[d]; !ok {
 			t.Errorf("expected %s to be retained", d)
 		}
+	}
+	if got := len(snap); got > maxRetainedDays {
+		t.Errorf("store holds %d records, expected at most %d", got, maxRetainedDays)
 	}
 }
 
@@ -474,5 +490,162 @@ func TestComputeStateHonorsFutureClockInForPastDate(t *testing.T) {
 	// scoped to today's date.
 	if s.Status != "NotClockedIn" {
 		t.Errorf("looking up past record for today should give NotClockedIn, got %s", s.Status)
+	}
+}
+
+// When clocked out with worked time >= the 6h45m threshold the final
+// verdict must read "Eligible for lunch (Worked X hours, Y mins)" and
+// Eligible must be true. This is the static message the widget
+// freezes for the rest of the day.
+func TestClockedOutEligibleVerdict(t *testing.T) {
+	dhaka, err := time.LoadLocation("Asia/Dhaka")
+	if err != nil {
+		t.Skipf("Asia/Dhaka unavailable: %v", err)
+	}
+	day := time.Date(2026, 8, 12, 0, 0, 0, 0, dhaka)
+	date := day.Format("2006-01-02")
+	now := time.Date(2026, 8, 12, 18, 0, 0, 0, dhaka)
+
+	// 8h exactly worked -- comfortably above 6h45m.
+	rec := ClockIn{
+		Date:     date,
+		ClockIn:  "9:00:00 AM",
+		ClockOut: "5:00:00 PM",
+	}
+	s := computeState(map[string]ClockIn{date: rec}, now)
+	if s.Status != "ClockedOut" {
+		t.Fatalf("expected ClockedOut, got %s", s.Status)
+	}
+	if !s.Eligible {
+		t.Errorf("worked >= 6h45m should set Eligible=true, got %+v", s)
+	}
+	if !strings.Contains(s.Message, "Eligible for lunch") {
+		t.Errorf("eligible verdict missing: %q", s.Message)
+	}
+	if !strings.Contains(s.Message, "8 hours, 0 mins") {
+		t.Errorf("eligible verdict should include worked time, got %q", s.Message)
+	}
+}
+
+// Below-threshold clock-out must produce the "Not eligible" verdict
+// and Eligible=false. The widget then displays this static string
+// for the rest of the day.
+func TestClockedOutNotEligibleVerdict(t *testing.T) {
+	dhaka, err := time.LoadLocation("Asia/Dhaka")
+	if err != nil {
+		t.Skipf("Asia/Dhaka unavailable: %v", err)
+	}
+	day := time.Date(2026, 8, 12, 0, 0, 0, 0, dhaka)
+	date := day.Format("2006-01-02")
+	now := time.Date(2026, 8, 12, 18, 0, 0, 0, dhaka)
+
+	// 4h worked -- well under 6h45m.
+	rec := ClockIn{
+		Date:     date,
+		ClockIn:  "9:00:00 AM",
+		ClockOut: "1:00:00 PM",
+	}
+	s := computeState(map[string]ClockIn{date: rec}, now)
+	if s.Status != "ClockedOut" {
+		t.Fatalf("expected ClockedOut, got %s", s.Status)
+	}
+	if s.Eligible {
+		t.Errorf("worked < 6h45m should keep Eligible=false, got %+v", s)
+	}
+	if !strings.Contains(s.Message, "Not eligible") {
+		t.Errorf("not-eligible verdict missing: %q", s.Message)
+	}
+	if !strings.Contains(s.Message, "4 hours, 0 mins") {
+		t.Errorf("not-eligible verdict should include worked time, got %q", s.Message)
+	}
+}
+
+// currentWorkweekStart: Sunday returns the same Sunday's date string.
+// Monday-Thursday returns the preceding Sunday. Friday/Saturday
+// returns the immediately-preceding Sunday (two/three days back).
+func TestCurrentWorkweekStart(t *testing.T) {
+	cases := []struct {
+		day  time.Weekday
+		want string
+	}{
+		{time.Sunday, "2026-08-09"},
+		{time.Monday, "2026-08-09"},
+		{time.Tuesday, "2026-08-09"},
+		{time.Wednesday, "2026-08-09"},
+		{time.Thursday, "2026-08-09"},
+		{time.Friday, "2026-08-09"},
+		{time.Saturday, "2026-08-09"},
+	}
+	for _, c := range cases {
+		// Build a noon time on the named weekday inside the
+		// reference week starting Sun Aug 9, 2026 (date math is
+		// independent of TZ; we use UTC for simplicity).
+		base := time.Date(2026, 8, 9, 12, 0, 0, 0, time.UTC)
+		offset := int(c.day) // 0..6
+		got := currentWorkweekStart(base.AddDate(0, 0, offset))
+		if got != c.want {
+			t.Errorf("%s -> %s, want %s", c.day, got, c.want)
+		}
+	}
+}
+
+// The classic Sunday rollover: writing a clock-in on a fresh Sunday
+// wipes the previous workweek's data. This is the headline behaviour
+// of the weekly-retention feature.
+//
+// We can't seed prior-week data via Set() because every Set() applies
+// the same prune predicate; instead we write a pre-populated JSON file
+// to disk (the exact shape NewStore reads) and then perform the
+// rollover-triggering Set() to assert the wipe.
+func TestStoreSundayRolloverWipesPreviousWeek(t *testing.T) {
+	originalLocal := time.Local
+	defer func() { time.Local = originalLocal }()
+	dhaka, err := time.LoadLocation("Asia/Dhaka")
+	if err != nil {
+		t.Skipf("Asia/Dhaka unavailable: %v", err)
+	}
+	time.Local = dhaka
+
+	path := filepath.Join(t.TempDir(), "data.json")
+	seed := map[string]ClockIn{
+		"2026-08-02": {Date: "2026-08-02", ClockIn: "9:00:00 AM"},
+		"2026-08-03": {Date: "2026-08-03", ClockIn: "9:00:00 AM"},
+		"2026-08-04": {Date: "2026-08-04", ClockIn: "9:00:00 AM"},
+		"2026-08-05": {Date: "2026-08-05", ClockIn: "9:00:00 AM"},
+		"2026-08-06": {Date: "2026-08-06", ClockIn: "9:00:00 AM"},
+	}
+	buf, err := json.MarshalIndent(seed, "", "  ")
+	if err != nil {
+		t.Fatalf("marshal seed: %v", err)
+	}
+	if err := os.WriteFile(path, buf, 0o644); err != nil {
+		t.Fatalf("seed write: %v", err)
+	}
+
+	store, err := NewStore(path)
+	if err != nil {
+		t.Fatalf("NewStore: %v", err)
+	}
+	if got := len(store.Snapshot()); got != 5 {
+		t.Fatalf("expected 5 prior-week rows after seed, got %d", got)
+	}
+
+	// Write the new Sunday's clock-in.
+	if err := store.Set(ClockIn{Date: "2026-08-09", ClockIn: "9:00:00 AM"}); err != nil {
+		t.Fatalf("new-week Set: %v", err)
+	}
+
+	snap := store.Snapshot()
+	if _, ok := snap["2026-08-02"]; ok {
+		t.Error("expected 2026-08-02 to be wiped by Sunday rollover")
+	}
+	if _, ok := snap["2026-08-06"]; ok {
+		t.Error("expected 2026-08-06 (Thursday last week) to be wiped")
+	}
+	if _, ok := snap["2026-08-09"]; !ok {
+		t.Error("expected the fresh Sunday's row to be retained")
+	}
+	if got := len(snap); got != 1 {
+		t.Errorf("post-rollover store should hold 1 row, got %d", got)
 	}
 }

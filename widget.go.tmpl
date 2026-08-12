@@ -2,11 +2,17 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="theme-color" content="#05060a">
 <title>Lunch Eligibility Widget</title>
 <style>
+  /* ---- Theming via CSS variables ----------------------------------- */
   :root {
     color-scheme: dark;
+    --bg-grad-a: #1b1f3a;
+    --bg-grad-b: #0e2a3a;
+    --bg-grad-base-1: #05060a;
+    --bg-grad-base-2: #0a0c14;
     --glass-bg: rgba(20, 22, 36, 0.55);
     --glass-bd: rgba(255, 255, 255, 0.08);
     --fg:       #e6e9f2;
@@ -15,65 +21,122 @@
     --good:     #34d399;
     --warn:     #f59e0b;
     --bad:      #ef4444;
+    --pill-idle-bg: rgba(138, 144, 164, .15);
+    --row-bd:    rgba(255,255,255,.05);
+    --table-bd:  rgba(255,255,255,.06);
+    --btn-bg:    rgba(255, 255, 255, 0.05);
+    --btn-bd:    rgba(255, 255, 255, 0.12);
+    --btn-bg-hov: rgba(255, 255, 255, 0.12);
+    --countdown-shadow: rgba(34, 211, 238, .35);
+    --card-shadow: 0 20px 60px rgba(0,0,0,.45);
   }
+  [data-theme="light"] {
+    color-scheme: light;
+    --bg-grad-a: #dbeafe;
+    --bg-grad-b: #ede9fe;
+    --bg-grad-base-1: #f8fafc;
+    --bg-grad-base-2: #eef2ff;
+    --glass-bg: rgba(255, 255, 255, 0.65);
+    --glass-bd: rgba(15, 23, 42, 0.10);
+    --fg:       #0f172a;
+    --muted:    #475569;
+    --accent:   #0891b2;
+    --good:     #059669;
+    --warn:     #d97706;
+    --bad:      #dc2626;
+    --pill-idle-bg: rgba(15, 23, 42, .08);
+    --row-bd:    rgba(15, 23, 42, .08);
+    --table-bd:  rgba(15, 23, 42, .10);
+    --btn-bg:    rgba(255, 255, 255, 0.7);
+    --btn-bd:    rgba(15, 23, 42, 0.15);
+    --btn-bg-hov: rgba(15, 23, 42, 0.10);
+    --countdown-shadow: rgba(8, 145, 178, .25);
+    --card-shadow: 0 20px 60px rgba(15, 23, 42, .15);
+  }
+
+  /* ---- Reset / base -------------------------------------------------- */
   * { box-sizing: border-box; }
   html, body {
     margin: 0; padding: 0;
     min-height: 100vh;
     background:
-      radial-gradient(1200px 800px at 10% -10%, #1b1f3a 0%, transparent 60%),
-      radial-gradient(900px 700px at 110% 10%, #0e2a3a 0%, transparent 55%),
-      linear-gradient(180deg, #05060a 0%, #0a0c14 100%);
+      radial-gradient(1200px 800px at 10% -10%, var(--bg-grad-a) 0%, transparent 60%),
+      radial-gradient(900px 700px at 110% 10%, var(--bg-grad-b) 0%, transparent 55%),
+      linear-gradient(180deg, var(--bg-grad-base-1) 0%, var(--bg-grad-base-2) 100%);
     color: var(--fg);
     font-family: -apple-system, BlinkMacSystemFont, "Inter", "Segoe UI", system-ui, sans-serif;
     -webkit-font-smoothing: antialiased;
+    transition: background-color .25s ease, color .25s ease;
   }
   body {
     display: grid;
     place-items: center;
-    padding: 32px 16px;
+    padding: clamp(16px, 4vw, 32px);
   }
+
+  /* ---- Theme toggle (fixed top-right) -------------------------------- */
+  .theme-toggle {
+    position: fixed;
+    top: max(env(safe-area-inset-top, 0px), 12px);
+    right: max(env(safe-area-inset-right, 0px), 12px);
+    z-index: 10;
+  }
+
+  /* ---- Card ---------------------------------------------------------- */
   .glass {
     width: min(560px, 100%);
     background: var(--glass-bg);
     border: 1px solid var(--glass-bd);
     border-radius: 22px;
-    padding: 28px;
+    padding: clamp(20px, 4vw, 28px);
     backdrop-filter: blur(22px) saturate(160%);
     -webkit-backdrop-filter: blur(22px) saturate(160%);
-    box-shadow: 0 20px 60px rgba(0,0,0,.45);
+    box-shadow: var(--card-shadow);
   }
   h1 {
     margin: 0 0 4px 0;
-    font-size: 18px;
+    font-size: clamp(15px, 3.8vw, 18px);
     letter-spacing: .04em;
     text-transform: uppercase;
     color: var(--muted);
   }
   h2 {
     margin: 0 0 22px 0;
-    font-size: 26px;
+    font-size: clamp(22px, 5.5vw, 26px);
     font-weight: 700;
   }
+
+  /* ---- Status rows ---------------------------------------------------- */
   .row {
     display: flex;
     justify-content: space-between;
     align-items: baseline;
+    gap: 12px;
     padding: 10px 0;
-    border-bottom: 1px solid rgba(255,255,255,.05);
+    border-bottom: 1px solid var(--row-bd);
   }
   .row:last-of-type { border-bottom: 0; }
   .label { color: var(--muted); font-size: 13px; letter-spacing: .03em; text-transform: uppercase; }
-  .value { font-size: 18px; font-weight: 600; font-variant-numeric: tabular-nums; }
+  .value {
+    font-size: clamp(16px, 4.2vw, 18px);
+    font-weight: 600;
+    font-variant-numeric: tabular-nums;
+    text-align: right;
+  }
+
+  /* ---- Countdown ------------------------------------------------------ */
   .countdown {
     margin: 24px 0 8px 0;
     text-align: center;
-    font-size: 64px;
+    font-size: clamp(44px, 12vw, 64px);
     font-weight: 700;
     letter-spacing: .04em;
     font-variant-numeric: tabular-nums;
-    text-shadow: 0 0 24px rgba(34, 211, 238, .35);
+    text-shadow: 0 0 24px var(--countdown-shadow);
+    word-break: break-word;
   }
+
+  /* ---- Pills ---------------------------------------------------------- */
   .pill {
     display: inline-block;
     padding: 8px 14px;
@@ -81,14 +144,84 @@
     font-weight: 600;
     font-size: 13px;
     letter-spacing: .03em;
-    background: rgba(138, 144, 164, .15);
+    background: var(--pill-idle-bg);
     color: var(--muted);
     transition: background .4s, color .4s;
+    max-width: 100%;
+    word-break: break-word;
   }
   .pill.eligible { background: rgba(52, 211, 153, .15); color: var(--good); }
   .pill.passed   { background: rgba(239, 68, 68, .15);  color: var(--bad); }
   .pill.now      { background: rgba(34, 211, 238, .18); color: var(--accent); }
   .pill.status-ClockedOut { background: rgba(96, 165, 250, .18); color: #93c5fd; }
+  [data-theme="light"] .pill.status-ClockedOut { color: #1d4ed8; background: rgba(96, 165, 250, .22); }
+
+  /* ---- Verdict (final, frozen for the day) --------------------------- */
+  .verdict {
+    text-align: center;
+    margin: 18px 0 6px;
+    font-size: clamp(15px, 4vw, 17px);
+    font-weight: 600;
+    line-height: 1.35;
+  }
+  .verdict.eligible { color: var(--good); }
+  .verdict.not-eligible { color: var(--bad); }
+
+  /* ---- Buttons -------------------------------------------------------- */
+  .actions {
+    margin-top: 18px;
+    display: flex;
+    justify-content: center;
+    gap: 10px;
+    flex-wrap: wrap;
+  }
+  .btn {
+    appearance: none;
+    border: 1px solid var(--btn-bd);
+    background: var(--btn-bg);
+    color: var(--fg);
+    font: inherit;
+    font-size: 13px;
+    font-weight: 600;
+    padding: 9px 16px;
+    border-radius: 12px;
+    cursor: pointer;
+    transition: background .15s ease, transform .1s ease, opacity .15s ease;
+    -webkit-tap-highlight-color: transparent;
+    min-height: 40px;
+  }
+  .btn:hover  { background: var(--btn-bg-hov); }
+  .btn:active { transform: translateY(1px); }
+  .btn.danger   { border-color: rgba(245, 158, 11, .35); color: var(--warn); }
+  .btn.primary  { border-color: rgba(34, 211, 238, .35); color: var(--accent); }
+  [data-theme="light"] .btn.primary { border-color: rgba(8, 145, 178, .35); }
+  .btn:disabled { opacity: 0.5; cursor: not-allowed; }
+  .btn .spinner {
+    display: inline-block;
+    width: 12px; height: 12px;
+    border: 2px solid currentColor;
+    border-right-color: transparent;
+    border-radius: 50%;
+    animation: spin .8s linear infinite;
+    vertical-align: -2px;
+    margin-right: 6px;
+  }
+  @keyframes spin { to { transform: rotate(360deg); } }
+
+  /* ---- Feedback banners ---------------------------------------------- */
+  .banner {
+    margin-top: 14px;
+    padding: 10px 12px;
+    border-radius: 10px;
+    font-size: 13px;
+    text-align: center;
+    line-height: 1.4;
+  }
+  .banner.ok    { background: rgba(52, 211, 153, .15); color: var(--good); }
+  .banner.err   { background: rgba(239, 68, 68, .15);  color: var(--bad); }
+  .banner.info  { background: rgba(34, 211, 238, .15); color: var(--accent); }
+
+  /* ---- Footer / history table ---------------------------------------- */
   .footer {
     margin-top: 22px;
     font-size: 11px;
@@ -100,11 +233,15 @@
     width: 100%;
     border-collapse: collapse;
     font-size: 13px;
+    display: block;
+    overflow-x: auto;
+    -webkit-overflow-scrolling: touch;
   }
+  thead, tbody, tr { display: table; width: 100%; table-layout: fixed; }
   th, td {
     text-align: left;
     padding: 8px 6px;
-    border-bottom: 1px solid rgba(255,255,255,.06);
+    border-bottom: 1px solid var(--table-bd);
   }
   th { color: var(--muted); font-weight: 500; text-transform: uppercase; font-size: 11px; letter-spacing: .05em; }
   td.num { font-variant-numeric: tabular-nums; }
@@ -116,33 +253,30 @@
     color: var(--warn);
     font-size: 13px;
   }
-  .actions {
-    margin-top: 18px;
-    display: flex;
-    justify-content: center;
-    gap: 10px;
-    flex-wrap: wrap;
+
+  /* ---- Mobile-only tweaks ------------------------------------------- */
+  @media (max-width: 480px) {
+    .glass { border-radius: 18px; }
+    .actions { flex-direction: column; align-items: stretch; }
+    .btn { width: 100%; }
+    .theme-toggle { top: 8px; right: 8px; }
   }
-  .btn {
-    appearance: none;
-    border: 1px solid rgba(255, 255, 255, 0.12);
-    background: rgba(255, 255, 255, 0.05);
-    color: var(--fg);
-    font: inherit;
-    font-size: 13px;
-    font-weight: 600;
-    padding: 9px 16px;
-    border-radius: 12px;
-    cursor: pointer;
-    transition: background .15s ease, transform .1s ease;
+  @media (prefers-reduced-motion: reduce) {
+    .btn .spinner { animation: none; }
+    body { transition: none; }
   }
-  .btn:hover  { background: rgba(255, 255, 255, 0.12); }
-  .btn:active { transform: translateY(1px); }
-  .btn.danger { border-color: rgba(245, 158, 11, .35); color: var(--warn); }
-  .btn:disabled { opacity: 0.5; cursor: not-allowed; }
 </style>
 </head>
-<body>
+<body data-theme="dark">
+
+  <div class="theme-toggle">
+    <button class="btn" id="themeBtn" type="button" aria-label="Toggle theme"
+            title="Toggle light/dark">
+      <span id="themeIcon" aria-hidden="true">🌙</span>
+      <span id="themeLabel">Dark</span>
+    </button>
+  </div>
+
   <main class="glass" id="card">
     <h1>Lunch Eligibility</h1>
     <h2 id="dateLabel">{{.State.Date}}</h2>
@@ -174,6 +308,14 @@
         {{if gt .State.WorkedMS 0}}{{formatHMSSimple .State.WorkedMS}}{{else}}--{{end}}
       </span>
     </div>
+    <div class="verdict {{if .State.Eligible}}eligible{{else}}not-eligible{{end}}"
+         id="verdict">
+      {{if .State.Eligible}}
+        ✅ Eligible for lunch (Worked {{formatWorkedHM .State.WorkedMS}})
+      {{else}}
+        ❌ Not eligible (Worked {{formatWorkedHM .State.WorkedMS}})
+      {{end}}
+    </div>
     {{else}}
     <div class="countdown" id="countdown"
          style="font-size: 28px; opacity: 0.65;">{{.State.Message}}</div>
@@ -187,18 +329,26 @@
 
     {{if not .State.Weekend}}
     <div class="actions">
+      {{if eq .State.Status "ClockedIn"}}
+      <button class="btn primary" id="clockOutBtn"
+              data-action="clockout"
+              data-date="{{.State.Date}}">
+        Clock Out
+      </button>
+      {{end}}
       <button class="btn{{if .State.Leave}} danger{{end}}" id="leaveBtn"
               data-action="{{if .State.Leave}}clear{{else}}mark{{end}}">
         {{if .State.Leave}}Clear leave{{else}}Mark on leave{{end}}
       </button>
     </div>
+    <div id="actionFeedback"></div>
     {{end}}
 
     <div class="footer">Generated {{.GeneratedAt}}</div>
 
     {{if .Records}}
     <table>
-      <thead><tr><th>Date</th><th>Clock In</th><th>Clock Out</th><th>Target Exit</th><th>Leave</th><th>Saved</th></tr></thead>
+      <thead><tr><th>Date</th><th>In</th><th>Out</th><th>Target</th><th>Leave</th><th>Saved</th></tr></thead>
       <tbody>
       {{range $date, $rec := .Records}}
         <tr{{if eq $date $.State.Date}} style="background: rgba(34,211,238,.06);"{{end}}>
@@ -221,11 +371,49 @@
 (function () {
   'use strict';
 
+  // -------- Theme toggle (persists in localStorage) ----------------
+  var THEME_KEY = 'lunch-tracker.theme';
+  var root = document.documentElement;
+  var body = document.body;
+  var themeBtn  = document.getElementById('themeBtn');
+  var themeIcon = document.getElementById('themeIcon');
+  var themeLbl  = document.getElementById('themeLabel');
+
+  function applyTheme(t) {
+    body.setAttribute('data-theme', t);
+    root.setAttribute('data-theme', t);
+    if (themeIcon) themeIcon.textContent = t === 'light' ? '☀️' : '🌙';
+    if (themeLbl)  themeLbl.textContent  = t === 'light' ? 'Light' : 'Dark';
+    var meta = document.querySelector('meta[name="theme-color"]');
+    if (meta) meta.setAttribute('content', t === 'light' ? '#f8fafc' : '#05060a');
+  }
+  function readTheme() {
+    try {
+      var stored = localStorage.getItem(THEME_KEY);
+      if (stored === 'light' || stored === 'dark') return stored;
+    } catch (e) { /* localStorage may be blocked -- fall through */ }
+    if (window.matchMedia && window.matchMedia('(prefers-color-scheme: light)').matches) {
+      return 'light';
+    }
+    return 'dark';
+  }
+  applyTheme(readTheme());
+  if (themeBtn) {
+    themeBtn.addEventListener('click', function () {
+      var next = body.getAttribute('data-theme') === 'light' ? 'dark' : 'light';
+      applyTheme(next);
+      try { localStorage.setItem(THEME_KEY, next); } catch (e) { /* ignore */ }
+    });
+  }
+
+  // -------- Live countdown tick -------------------------------------
   var countdownEl = document.getElementById('countdown');
   var statusEl    = document.getElementById('statusPill');
   var leaveBtn    = document.getElementById('leaveBtn');
+  var clockOutBtn = document.getElementById('clockOutBtn');
+  var feedbackEl  = document.getElementById('actionFeedback');
 
-  var status = statusEl ? statusEl.getAttribute('data-status') : '';
+  var status   = statusEl   ? statusEl.getAttribute('data-status')   : '';
   var targetMs = countdownEl ? parseInt(countdownEl.getAttribute('data-target-ms') || '0', 10) : 0;
 
   function pad(n) { return String(n).padStart(2, '0'); }
@@ -235,8 +423,6 @@
     return pad(Math.floor(s / 3600)) + ':' + pad(Math.floor((s % 3600) / 60)) + ':' + pad(s % 60);
   }
 
-  // ---- Live countdown tick (only when we have a clock-in target) ------
-  var tickHandle = null;
   function tick() {
     if (!targetMs) return;
     var remain = targetMs - Date.now();
@@ -259,14 +445,60 @@
     tick();
     setInterval(tick, 1000);
   } else if (status === 'Eligible' && targetMs > 0) {
-    // One-shot render -- no need to tick once already eligible.
     tick();
   }
 
-  // ---- Per-row target computation is done server-side (targetExitFor)
-  // so the history table renders fully on first paint with no flicker.
+  // -------- Action feedback helper ----------------------------------
+  function showBanner(kind, text, autoHideMs) {
+    if (!feedbackEl) return;
+    feedbackEl.innerHTML = '';
+    var b = document.createElement('div');
+    b.className = 'banner ' + kind;
+    b.textContent = text;
+    feedbackEl.appendChild(b);
+    if (autoHideMs && autoHideMs > 0) {
+      setTimeout(function () {
+        if (b.parentNode) b.parentNode.removeChild(b);
+      }, autoHideMs);
+    }
+  }
+  function setBusy(btn, busy, busyLabel, idleLabel) {
+    if (!btn) return;
+    btn.disabled = !!busy;
+    if (busy) {
+      btn.innerHTML = '<span class="spinner"></span>' + busyLabel;
+    } else {
+      btn.textContent = idleLabel;
+    }
+  }
 
-  // ---- Leave toggle ----------------------------------------------------
+  // -------- Clock Out ------------------------------------------------
+  if (clockOutBtn) {
+    var idleLabel = 'Clock Out';
+    clockOutBtn.addEventListener('click', function () {
+      if (!window.confirm('Clock out for today? This stops the countdown and locks the worked-time verdict.')) return;
+      var date = clockOutBtn.getAttribute('data-date');
+      setBusy(clockOutBtn, true, 'Clocking out...');
+      fetch('/api/lunch/clockout', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ date: date })
+      }).then(function (resp) {
+        if (!resp.ok) {
+          return resp.text().then(function (t) {
+            throw new Error('HTTP ' + resp.status + (t ? ': ' + t : ''));
+          });
+        }
+        showBanner('ok', 'Clocked out. Reloading to show final verdict...', 1500);
+        setTimeout(function () { window.location.reload(); }, 800);
+      }).catch(function (err) {
+        setBusy(clockOutBtn, false, '', idleLabel);
+        showBanner('err', 'Could not clock out: ' + (err && err.message ? err.message : err), 5000);
+      });
+    });
+  }
+
+  // -------- Leave toggle --------------------------------------------
   if (leaveBtn) {
     leaveBtn.addEventListener('click', function () {
       var action = leaveBtn.getAttribute('data-action') || 'mark';
@@ -275,9 +507,8 @@
       } else {
         if (!window.confirm('Mark today as a leave day?')) return;
       }
-      leaveBtn.disabled = true;
-      var originalText = leaveBtn.textContent;
-      leaveBtn.textContent = action === 'clear' ? 'Clearing...' : 'Marking...';
+      var idleText = leaveBtn.textContent;
+      setBusy(leaveBtn, true, action === 'clear' ? 'Clearing...' : 'Marking...');
       fetch('/api/lunch/leave', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -286,24 +517,17 @@
         if (resp.ok) {
           window.location.reload();
         } else {
-          leaveBtn.disabled = false;
-          leaveBtn.textContent = originalText;
+          setBusy(leaveBtn, false, '', idleText);
           window.alert('Could not update leave state (HTTP ' + resp.status + ').');
         }
       }).catch(function (err) {
-        leaveBtn.disabled = false;
-        leaveBtn.textContent = originalText;
+        setBusy(leaveBtn, false, '', idleText);
         window.alert('Network error: ' + err.message);
       });
     });
   }
 
-  // ---- Midnight auto-reload -------------------------------------------
-  // The widget always shows "today". When local midnight passes the
-  // server-side render becomes stale (different date, possibly a
-  // weekend), so we reload shortly after 00:00 local time. Mirror of
-  // the userscript's scheduleMidnightReset() to keep the two surfaces
-  // in sync.
+  // -------- Midnight auto-reload ------------------------------------
   function msUntilNextMidnight() {
     var now = new Date();
     var next = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1, 0, 0, 5, 0);
@@ -314,14 +538,7 @@
   }
   scheduleMidnightReset();
 
-  // ---- Background refresh from the backend -----------------------------
-  // The page is server-rendered once. The Tampermonkey userscript on
-  // the HRMS page is the canonical writer; if the user reloads the
-  // HRMS, or opens a new tab on a phone and clocks in there, this tab
-  // would otherwise stay stale until manual refresh. Poll /api/lunch/state
-  // and reload when the server reports a newer savedAt than the page
-  // was rendered with. Reloading (vs. in-place patching) keeps the
-  // fully-rendered DOM in lockstep with the canonical server view.
+  // -------- Background refresh --------------------------------------
   window.__lunchSavedAt = {{ .State.SavedAt }};
   (function pollLunchState() {
     setInterval(function () {

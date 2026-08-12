@@ -43,10 +43,13 @@ const (
 	// dataFile is the on-disk JSON store for clock-in records.
 	dataFile = "data.json"
 
-	// maxRetainedDays is the on-disk retention window. Every write
-	// prunes entries older than the 5 most-recent dates so data.json
-	// does not grow without bound on the VPS. The widget history
-	// table stays useful while storage stays bounded.
+	// maxRetainedDays caps data.json to one workweek's worth of
+	// entries (Sunday through Thursday, 5 weekdays). Every clock-in
+	// write prunes anything older than the most-recent Sunday, so a
+	// fresh Sunday automatically wipes the previous workweek and
+	// leaves only the new row. The value is also used as a fast-path
+	// ceiling: when we already hold <= 5 records there is nothing to
+	// prune.
 	maxRetainedDays = 5
 
 	// targetShift is the policy window: 6h 45m after clock-in. It is
@@ -177,22 +180,71 @@ func (s *Store) Set(rec ClockIn) error {
 	return s.flushLocked()
 }
 
-// pruneOldRecordsLocked drops everything outside the maxRetainedDays
-// most-recent dates. Date strings are YYYY-MM-DD so a lexical sort is
-// also chronological. Caller must hold s.mu (write).
+// pruneOldRecordsLocked drops every record whose date is strictly
+// before the most-recent Sunday (i.e. outside the current Pathao
+// workweek, which runs Sunday through Thursday). On the day of a
+// fresh Sunday, that boundary is "today" itself, which has the side
+// effect of wiping the previous workweek and leaving only the new
+// row -- exactly the behaviour the spec asks for.
+//
+// Date strings are YYYY-MM-DD so a lexical sort is also chronological;
+// we use that to skip the predicate work when the count is already
+// at-or-below maxRetainedDays.
+//
+// Caller must hold s.mu (write).
 func pruneOldRecordsLocked(records map[string]ClockIn) {
-	if len(records) <= maxRetainedDays {
+	if len(records) == 0 {
 		return
 	}
-	dates := make([]string, 0, len(records))
+	// Fast path: under the cap, and no stale weekday entries are
+	// possible because a workweek holds at most maxRetainedDays rows.
+	if len(records) <= maxRetainedDays {
+		// Even under the cap, defensive prune: drop anything that
+		// somehow pre-dates the current Sunday (e.g. legacy data.json
+		// from before this rule shipped). The loop is cheap and
+		// guarantees the invariant.
+		boundary := currentWorkweekStart(time.Now())
+		for d := range records {
+			if d < boundary {
+				delete(records, d)
+			}
+		}
+		return
+	}
+
+	boundary := currentWorkweekStart(time.Now())
 	for d := range records {
-		dates = append(dates, d)
+		if d < boundary {
+			delete(records, d)
+		}
 	}
-	sort.Strings(dates)
-	cutoff := len(dates) - maxRetainedDays
-	for _, d := range dates[:cutoff] {
-		delete(records, d)
+
+	// After the prune, if we're still over the cap (only possible
+	// with a future-dated "today" or a clock skew edge case), fall
+	// back to the oldest-first truncation so storage stays bounded.
+	if len(records) > maxRetainedDays {
+		dates := make([]string, 0, len(records))
+		for d := range records {
+			dates = append(dates, d)
+		}
+		sort.Strings(dates)
+		cutoff := len(dates) - maxRetainedDays
+		for _, d := range dates[:cutoff] {
+			delete(records, d)
+		}
 	}
+}
+
+// currentWorkweekStart returns the YYYY-MM-DD string for the most-recent
+// Sunday at or before `now` (in the server's local TZ). The result is
+// inclusive: a record dated on the returned Sunday is "in" the current
+// workweek. Friday/Saturday never appear as a Sunday, so the function
+// is safe to call regardless of the day-of-week.
+func currentWorkweekStart(now time.Time) string {
+	weekday := now.Weekday() // Sunday = 0
+	daysBack := int(weekday) // 0 on Sunday, 1 on Monday, ...
+	sunday := now.AddDate(0, 0, -daysBack)
+	return sunday.Format("2006-01-02")
 }
 
 // flushLocked writes the in-memory map atomically: encode to a
@@ -303,6 +355,7 @@ func newServer(store *Store) *server {
 	funcs := template.FuncMap{
 		"targetExitFor":   targetExitFor,
 		"formatHMSSimple": formatHMSSimple,
+		"formatWorkedHM":  formatWorkedHM,
 	}
 	return &server{
 		store: store,
@@ -416,7 +469,7 @@ func (s *server) handleClockOut(w http.ResponseWriter, r *http.Request) {
 	if !decodeJSON(w, r, &body) {
 		return
 	}
-	if _, err := time.Parse("2006-01-02", body.Date); err != nil {
+	if _, err := time.ParseInLocation("2006-01-02", body.Date, time.Local); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "date must be YYYY-MM-DD"})
 		return
 	}
@@ -477,7 +530,7 @@ func (s *server) handleClockIn(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	date, err := time.Parse("2006-01-02", rec.Date)
+	date, err := time.ParseInLocation("2006-01-02", rec.Date, time.Local)
 	if err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "date must be YYYY-MM-DD"})
 		return
@@ -675,7 +728,17 @@ func computeState(snap map[string]ClockIn, now time.Time) stateResponse {
 		}
 		out.WorkedMS = worked.Milliseconds()
 		out.Status = statusClockedOut
-		out.Message = fmt.Sprintf("Clocked out — worked %s today", formatHMSSimple(worked))
+		// Final static verdict: "Eligible for lunch (Worked X hours,
+		// Y mins)" or "Not eligible (Worked X hours, Y mins)". The
+		// widget renders this verbatim once the user has clocked out,
+		// and the message is frozen for the rest of the day because
+		// computeState is only re-run on explicit state changes.
+		if worked >= targetShift {
+			out.Eligible = true
+			out.Message = fmt.Sprintf("Eligible for lunch (Worked %s)", formatWorkedHM(worked))
+		} else {
+			out.Message = fmt.Sprintf("Not eligible (Worked %s)", formatWorkedHM(worked))
+		}
 		return out
 	}
 
@@ -705,6 +768,23 @@ func formatHMSSimple(d time.Duration) string {
 	h := total / 3600
 	m := (total % 3600) / 60
 	return fmt.Sprintf("%dh %02dm", h, m)
+}
+
+// formatWorkedHM renders a duration as the long-form "X hours, Y mins"
+// used by the final ClockedOut verdict. Unlike formatHMSSimple, the
+// hours portion is pluralised ("1 hour, 5 mins" / "2 hours, 5 mins")
+// because the message is a full sentence shown to the user.
+func formatWorkedHM(d time.Duration) string {
+	if d < 0 {
+		d = 0
+	}
+	total := int(d / time.Minute) // truncate seconds -- the verdict is per-day, not per-second
+	h := total / 60
+	m := total % 60
+	if h == 1 {
+		return fmt.Sprintf("1 hour, %d mins", m)
+	}
+	return fmt.Sprintf("%d hours, %d mins", h, m)
 }
 
 // formatHMSSimpleTemplate bridges the int64-ms view of WorkedMS in
@@ -745,7 +825,7 @@ func (s *server) handleLeave(w http.ResponseWriter, r *http.Request) {
 	if !decodeJSON(w, r, &body) {
 		return
 	}
-	if _, err := time.Parse("2006-01-02", body.Date); err != nil {
+	if _, err := time.ParseInLocation("2006-01-02", body.Date, time.Local); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "date must be YYYY-MM-DD"})
 		return
 	}
