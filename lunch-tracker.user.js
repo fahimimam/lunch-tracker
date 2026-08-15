@@ -88,6 +88,12 @@
   const CLOCKOUT_ENDPOINT = 'https://fahimimam.sytes.net/api/lunch/clockout';
   const LEAVE_ENDPOINT   = 'https://fahimimam.sytes.net/api/lunch/leave';
   const TARGET_MS        = (6 * 60 + 45) * 60 * 1000; // 6h 45m
+
+  // Shared client secret validated by Nginx. Treat this like a password:
+  // anyone who copies it can hit /api/lunch/*. If it ever leaks, rotate
+  // by editing this constant, the matching nginx `if` block, and the
+  // value embedded in widget.go.tmpl. Keep the three in sync.
+  const CLIENT_SECRET    = 'f128d39831612671b5172930f12b40f5753d9105746538a434184282bb09ec8d';
   const SECTION_ID       = 'lunch-tracker-section-9f21';
   const POLL_INTERVAL_MS = 1000;
   const OBSERVER_DEBOUNCE_MS = 400;
@@ -562,7 +568,10 @@ function renderLeaveButton(clear) {
           method: 'POST',
           mode: 'cors',
           credentials: 'omit',
-          headers: { 'Content-Type': 'application/json' },
+          headers: {
+            'Content-Type': 'application/json',
+            'X-Client-Secret': CLIENT_SECRET,
+          },
           body: JSON.stringify(body),
         }).then((resp) => {
           if (!resp.ok) {
@@ -651,7 +660,10 @@ function renderLeaveButton(clear) {
       GM_xmlhttpRequest({
         method: 'POST',
         url: CLOCKOUT_ENDPOINT,
-        headers: { 'Content-Type': 'application/json' },
+        headers: {
+          'Content-Type': 'application/json',
+          'X-Client-Secret': CLIENT_SECRET,
+        },
         data: body,
         timeout: 8000,
         onload: function (resp) {
@@ -679,7 +691,10 @@ function renderLeaveButton(clear) {
       GM_xmlhttpRequest({
         method: 'POST',
         url: LEAVE_ENDPOINT,
-        headers: { 'Content-Type': 'application/json' },
+        headers: {
+          'Content-Type': 'application/json',
+          'X-Client-Secret': CLIENT_SECRET,
+        },
         data: body,
         timeout: 8000,
         onload: function (resp) {

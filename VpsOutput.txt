@@ -1,2 +1,11 @@
-2026-08-09	1:15:08 PM	-	8:00:08 PM	-	1786267881
-2026-08-10 ✓	1:15:08 PM	-	8:00:08 PM	-	1786335561
+fahimimam@fahimimam sites-enabled % curl -i https://fahimimam.sytes.net/api/lunch/state                                                                                        ..[0])
+HTTP/2 403
+server: nginx/1.24.0 (Ubuntu)
+date: Sat, 15 Aug 2026 13:31:38 GMT
+content-type: application/octet-stream
+content-length: 29
+x-frame-options: SAMEORIGIN
+x-content-type-options: nosniff
+x-xss-protection: 1; mode=block
+
+Forbidden: invalid client key%

@@ -371,6 +371,13 @@
 (function () {
   'use strict';
 
+  // -------- Shared client secret ----------------------------------
+  // Mirrors the value in lunch-tracker.user.js. Validated at the Nginx
+  // layer so the Go backend never sees unauthenticated traffic.
+  // If you rotate, update this, the userscript constant, and the nginx
+  // `if` block in tandem.
+  var CLIENT_SECRET = 'f128d39831612671b5172930f12b40f5753d9105746538a434184282bb09ec8d';
+
   // -------- Theme toggle (persists in localStorage) ----------------
   var THEME_KEY = 'lunch-tracker.theme';
   var root = document.documentElement;
@@ -481,7 +488,10 @@
       setBusy(clockOutBtn, true, 'Clocking out...');
       fetch('/api/lunch/clockout', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: {
+          'Content-Type': 'application/json',
+          'X-Client-Secret': CLIENT_SECRET,
+        },
         body: JSON.stringify({ date: date })
       }).then(function (resp) {
         if (!resp.ok) {
@@ -511,7 +521,10 @@
       setBusy(leaveBtn, true, action === 'clear' ? 'Clearing...' : 'Marking...');
       fetch('/api/lunch/leave', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: {
+          'Content-Type': 'application/json',
+          'X-Client-Secret': CLIENT_SECRET,
+        },
         body: JSON.stringify({ date: '{{.State.Date}}' })
       }).then(function (resp) {
         if (resp.ok) {
@@ -542,7 +555,10 @@
   window.__lunchSavedAt = {{ .State.SavedAt }};
   (function pollLunchState() {
     setInterval(function () {
-      fetch('/api/lunch/state', { credentials: 'omit' })
+      fetch('/api/lunch/state', {
+        credentials: 'omit',
+        headers: { 'X-Client-Secret': CLIENT_SECRET },
+      })
         .then(function (r) { return r.ok ? r.json() : null; })
         .then(function (s) {
           if (s && typeof s.savedAt === 'number' &&

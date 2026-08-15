@@ -1,0 +1,112 @@
+# ---- HTTP: redirect everything to HTTPS, canonical host ----
+server {
+    server_name 103.42.5.178 fahimimam.pro.bd www.fahimimam.pro.bd portfolio.fahimimam.pro.bd fahimimam.sytes.net;
+
+    # ACME challenges served without redirect (host-agnostic)
+    location /.well-known/acme-challenge/ {
+        root /var/www/portfolio;
+    }
+
+    # Everything else: redirect to HTTPS
+    location / {
+        return 301 https://fahimimam.pro.bd$request_uri;
+    }
+
+    listen [::]:443 ssl ipv6only=on; # managed by Certbot
+    listen 443 ssl; # managed by Certbot
+    ssl_certificate /etc/letsencrypt/live/fahimimam.pro.bd/fullchain.pem; # managed by Certbot
+    ssl_certificate_key /etc/letsencrypt/live/fahimimam.pro.bd/privkey.pem; # managed by Certbot
+    include /etc/letsencrypt/options-ssl-nginx.conf; # managed by Certbot
+    ssl_dhparam /etc/letsencrypt/ssl-dhparams.pem; # managed by Certbot
+
+
+}
+# ---- HTTPS: Hugo + Lunch tracker on one origin ----
+#server {
+#    listen 443 ssl http2;
+#    listen [::]:443 ssl http2;
+#    server_name fahimimam.pro.bd;
+#
+#    # Cert paths will be filled in by certbot --nginx (or set manually if you
+#    # went the acme.sh / ZeroSSL route). Certbot will replace this comment
+#    # block with the real ssl_certificate / ssl_certificate_key lines.
+#    ssl_certificate     /etc/letsencrypt/live/fahimimam.pro.bd/fullchain.pem;
+#    ssl_certificate_key /etc/letsencrypt/live/fahimimam.pro.bd/privkey.pem;
+#
+#    ssl_protocols       TLSv1.2 TLSv1.3;
+#    ssl_prefer_server_ciphers on;
+#    ssl_ciphers         HIGH:!aNULL:!MD5;
+#
+#    root /var/www/portfolio;
+#    index index.html index.htm;
+#
+#    access_log /var/log/nginx/portfolio-access.log;
+#    error_log  /var/log/nginx/portfolio-error.log;
+#
+#    gzip on;
+#    gzip_vary on;
+#    gzip_min_length 1024;
+#    gzip_types text/plain text/css text/xml text/javascript application/x-javascript application/xml+rss application/json;
+#
+#    # ---- Lunch tracker API (Go service on 127.0.0.1:5000) ----
+#    location /api/lunch/ {
+#        proxy_pass         http://127.0.0.1:5000;
+#        proxy_http_version 1.1;
+#        proxy_set_header   Host              $host;
+#        proxy_set_header   X-Real-IP         $remote_addr;
+#        proxy_set_header   X-Forwarded-For   $proxy_add_x_forwarded_for;
+#        proxy_set_header   X-Forwarded-Proto $scheme;
+#        proxy_read_timeout 15s;
+#    }
+#    location = /healthz {
+#        proxy_pass http://127.0.0.1:5000;
+#        access_log off;
+#    }
+#
+#    # ---- Hugo (unchanged behavior) ----
+#    location / {
+#        try_files $uri $uri.html $uri/ =404;
+#    }
+#    location = /about { try_files /about.html /about/index.html =404; }
+#    location /about/ { try_files $uri $uri/index.html /about.html =404; }
+#    location /blog   { try_files $uri $uri/ $uri/index.html /blog/index.html =404; }
+#    location /blog/  { try_files $uri $uri/index.html =404; }
+#    location /projects   { try_files $uri $uri/ $uri/index.html /projects/index.html =404; }
+#    location /projects/  { try_files $uri $uri/index.html =404; }
+#
+#    # ---- Static assets / favicon / 404 (unchanged) ----
+#    location ~* \.(jpg|jpeg|png|gif|ico|css|js|svg|woff|woff2|ttf|eot)$ {
+#        expires 1y;
+#        add_header Cache-Control "public, immutable";
+#        access_log off;
+#    }
+#    location = /favicon.ico { log_not_found off; access_log off; }
+#
+#    add_header X-Frame-Options "SAMEORIGIN" always;
+#    add_header X-Content-Type-Options "nosniff" always;
+#    add_header X-XSS-Protection "1; mode=block" always;
+#
+#    error_page 404 /404.html;
+#    location = /404.html { internal; }
+#}
+
+server {
+    if ($host = www.fahimimam.pro.bd) {
+        return 301 https://$host$request_uri;
+    } # managed by Certbot
+
+
+    if ($host = fahimimam.pro.bd) {
+        return 301 https://$host$request_uri;
+    } # managed by Certbot
+
+
+    listen 80;
+    listen [::]:80;
+    server_name 103.42.5.178 fahimimam.pro.bd www.fahimimam.pro.bd portfolio.fahimimam.pro.bd fahimimam.sytes.net;
+    return 404; # managed by Certbot
+
+
+
+
+}

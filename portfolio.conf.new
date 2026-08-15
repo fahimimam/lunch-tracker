@@ -1,0 +1,75 @@
+# =============================================================================
+# /etc/nginx/sites-enabled/portfolio (or sites-available/portfolio with symlink)
+# =============================================================================
+# Single source of truth for everything served on fahimimam.pro.bd AND
+# fahimimam.sytes.net:
+#   - HTTP  -> 301 redirect to HTTPS
+#   - HTTPS -> Hugo static site at /var/www/portfolio + /api/lunch/ proxy
+#
+# Two server blocks are needed because each domain has its own cert (Let's
+# Encrypt for pro.bd, acme.sh for sytes.net) and nginx needs one
+# `ssl_certificate` directive per server block.
+#
+# GET /api/lunch/* is open (browser widget, anyone). POST /api/lunch/* is
+# gated by X-Client-Secret so your manager's duplicated HRMS session can't
+# write to your records. The map that backs the gate is in /etc/nginx/nginx.conf.
+#
+# Certbot renews via webroot; do NOT let certbot --nginx rewrite this file
+# (it will reorder lines and add a 301 in the 443 block, breaking things).
+# Renew manually with:  sudo certbot renew --webroot -w /var/www/portfolio
+#
+# IMPORTANT: keep `.bak` files and old configs OUT of /etc/nginx/sites-enabled/.
+# nginx loads every file matching the `*` glob, including .bak backups, which
+# causes duplicate server blocks and confusing 403s. Store backups in
+# /etc/nginx/sites-enabled-backups/ instead.
+# =============================================================================
+
+# ---- HTTP: redirect everything to HTTPS ----
+server {
+    listen 80;
+    listen [::]:80;
+    server_name 103.42.5.178 fahimimam.pro.bd www.fahimimam.pro.bd portfolio.fahimimam.pro.bd fahimimam.sytes.net;
+
+    # ACME challenges served without redirect (host-agnostic)
+    location /.well-known/acme-challenge/ {
+        root /var/www/portfolio;
+    }
+
+    # Everything else: redirect to HTTPS. preserve the original host so the
+    # browser lands on the same domain it asked for (sytes.net -> sytes.net,
+    # not always pro.bd).
+    location / {
+        return 301 https://$host$request_uri;
+    }
+}
+
+# ---- HTTPS: fahimimam.pro.bd (Let's Encrypt cert) ----
+server {
+    listen 443 ssl http2;
+    listen [::]:443 ssl http2;
+    server_name fahimimam.pro.bd;
+
+    ssl_certificate     /etc/letsencrypt/live/fahimimam.pro.bd/fullchain.pem;
+    ssl_certificate_key /etc/letsencrypt/live/fahimimam.pro.bd/privkey.pem;
+    ssl_protocols       TLSv1.2 TLSv1.3;
+    ssl_prefer_server_ciphers on;
+    ssl_ciphers         HIGH:!aNULL:!MD5;
+
+    include /etc/nginx/snippets/lunch_tracker_proxy.conf;
+    include /etc/nginx/snippets/hugo_routes.conf;
+}
+
+# ---- HTTPS: fahimimam.sytes.net (acme.sh cert) ----
+server {
+    listen 443 ssl http2;
+    server_name fahimimam.sytes.net;
+
+    ssl_certificate     /etc/nginx/ssl/fahimimam.sytes.net.fullchain.pem;
+    ssl_certificate_key /etc/nginx/ssl/fahimimam.sytes.net.key;
+    ssl_protocols       TLSv1.2 TLSv1.3;
+    ssl_prefer_server_ciphers on;
+    ssl_ciphers         HIGH:!aNULL:!MD5;
+
+    include /etc/nginx/snippets/lunch_tracker_proxy.conf;
+    include /etc/nginx/snippets/hugo_routes.conf;
+}
