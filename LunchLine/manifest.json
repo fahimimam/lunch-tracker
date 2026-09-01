@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Lunch Line",
-  "version": "1.1.0",
+  "version": "1.1.1",
   "description": "Live lunch-eligibility countdown (clock-in + 6h 45m) shown as a toolbar badge and a small popup.",
   "minimum_chrome_version": "120",
   "icons": {

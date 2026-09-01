@@ -1,11 +1,14 @@
-fahimimam@fahimimam sites-enabled % curl -i https://fahimimam.sytes.net/api/lunch/state                                                                                        ..[0])
-HTTP/2 403
-server: nginx/1.24.0 (Ubuntu)
-date: Sat, 15 Aug 2026 13:31:38 GMT
-content-type: application/octet-stream
-content-length: 29
-x-frame-options: SAMEORIGIN
-x-content-type-options: nosniff
-x-xss-protection: 1; mode=block
+❯ ./deploy.sh
+🔨 Cross-compiling lunch-tracker (linux/amd64)...
 
-Forbidden: invalid client key%
+📊 Build stats:
+-rwxr-xr-x@ 1 pathaoltd  staff   8.1M Aug 16 13:00 lunch-tracker.linux
+Records currently in data.json: 1
+
+Deploy to fahimimam@103.42.5.178 and restart lunch-tracker.service? (y/n) y
+
+🚀 Uploading binary...
+lunch-tracker.linux                                                                                                                             100% 8268KB   6.0MB/s   00:01    
+🔧 Installing and restarting lunch-tracker.service...
+sudo: a terminal is required to read the password; either use the -S option to read from standard input or configure an askpass helper
+sudo: a password is required

@@ -10,8 +10,16 @@
  *     - "get-state"          → return cached state immediately
  *     - "refresh"            → force a fresh /api/lunch/state fetch
  *     - "mark-leave"         → POST /api/lunch/leave, then refresh
+ *     - "clock-in"           → POST /api/lunch/clockin, then refresh
+ *     - "clock-out"          → POST /api/lunch/clockout, then refresh
  *     - "get-config"         → return { apiBase, lunchMinutes, weekendDays }
  *     - "set-config"         → persist user-changed config
+ *
+ *   Every POST carries the X-Client-Secret header (mirrors the value
+ *   in lunch-tracker.user.js and widget.go.tmpl). Nginx rejects
+ *   unauthenticated POSTs with 403 before the Go backend sees them,
+ *   so omitting this header was the cause of the "badge stuck on
+ *   Not clocked in" symptom. GETs are public and don't send it.
  *
  *   The popup does the per-second HH:MM:SS countdown locally so we never
  *   have to keep a setInterval alive in the (frequently-sleeping) SW.
@@ -24,6 +32,14 @@ const DEFAULT_LUNCH_MIN   = 6 * 60 + 45;       // 405
 const DEFAULT_WEEKEND_DAYS = [5, 6];           // Sat=6, Sun=0  → keep []
 const POLL_ALARM          = 'lunchTracker:poll';
 const POLL_PERIOD_MIN     = 1;
+
+// Shared client secret validated by Nginx on every POST. Mirrors the
+// value in lunch-tracker.user.js and widget.go.tmpl. Without this
+// header, Nginx returns 403 before the Go backend ever sees the
+// request, which is why the badge previously stayed stuck on
+// "Not clocked in" even after a successful clock-in. GET /api/lunch/state
+// is public, so we omit the header there.
+const CLIENT_SECRET       = 'f128d39831612671b5172930f12b40f5753d9105746538a434184282bb09ec8d';
 
 // Per-status palette — mirrors the existing userscript card.
 //     [ background, text ]   (background is the badge fill, text is the badge glyph)
@@ -105,7 +121,10 @@ async function postLeave() {
   const url = `${cfg.apiBase}/api/lunch/leave`;
   const res = await fetch(url, {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
+    headers: {
+      'Content-Type': 'application/json',
+      'X-Client-Secret': CLIENT_SECRET,
+    },
     body: JSON.stringify({}),
   });
   if (!res.ok) throw new Error(`HTTP ${res.status} from ${url}`);
@@ -134,7 +153,10 @@ async function postClockIn() {
   const body = JSON.stringify({ date: todayLocalISO(), clockIn: nowAsClockInAmPm() });
   const res = await fetch(url, {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
+    headers: {
+      'Content-Type': 'application/json',
+      'X-Client-Secret': CLIENT_SECRET,
+    },
     body,
   });
   if (!res.ok) throw new Error(`HTTP ${res.status} from ${url}`);
@@ -147,7 +169,10 @@ async function postClockOut() {
   const body = JSON.stringify({ date: todayLocalISO(), clockOut: nowAsClockInAmPm() });
   const res = await fetch(url, {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
+    headers: {
+      'Content-Type': 'application/json',
+      'X-Client-Secret': CLIENT_SECRET,
+    },
     body,
   });
   if (!res.ok) throw new Error(`HTTP ${res.status} from ${url}`);

@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         HRMS Lunch Eligibility Tracker (Inline Section)
 // @namespace    hrms.lunch.tracker
-// @version      4.1.0
+// @version      4.1.1
 // @description  Appends a live lunch-eligibility section to the bottom of Pathao HRMS, counting down until 6h 45m of clock-in time. Silent cloud sync to https://fahimimam.sytes.net/api/lunch/clockin so the LunchLine widget stays in sync. The sync is retried every 60s while the countdown is active so a transient failure never leaves the widget out of date. Adds a "Clock out" button that records the user's wall-clock clock-out time and freezes the section until midnight.
 // @author       fahimimam
 // @match        *://*.pathao.com/*
@@ -65,6 +65,17 @@
  *      silently failed (e.g. CORS, network, backend hiccup).
  *    - visibilitychange now kicks scheduleSync() too, so syncing after
  *      returning to a backgrounded tab does not depend on a DOM mutation.
+ *
+ *  Changed in 4.1.1:
+ *    - syncClockIn now uses GM_xmlhttpRequest instead of fetch().
+ *      The fetch() path triggered a CORS preflight (Content-Type:
+ *      application/json + a custom header), and the Go backend's
+ *      Access-Control-Allow-Headers only listed Content-Type and
+ *      Accept, so the preflight failed and the actual POST never
+ *      went out. Result: the LunchLine widget stayed on "Not clocked
+ *      in" even after a successful clock-in. Using GM_xmlhttpRequest
+ *      matches the clock-out/leave paths and forwards the
+ *      X-Client-Secret header without going through the preflight.
  *
  *  Changed in 4.1.0:
  *    - Added a "Clock out" button to the inline section. Clicking it
@@ -559,32 +570,46 @@ function renderLeaveButton(clear) {
       if (!clockInDate || isNaN(clockInDate.getTime())) return;
       const key = `${todayKey()}|${clockInDate.toISOString()}`;
       if (lastSyncedKey === key || getDedupKey() === key) return;
-      const body = {
+      const body = JSON.stringify({
         date: todayKey(),
         clockIn: dateToAmPmString(clockInDate),
-      };
+      });
+      // Use GM_xmlhttpRequest (not fetch) so the X-Client-Secret
+      // header is reliably forwarded to the cross-origin backend.
+      // The fetch() path runs in the page's context and a Tampermonkey
+      // fetch with a Content-Type: application/json body plus a custom
+      // header triggers a CORS preflight; the Go backend only listed
+      // Content-Type/Accept in Access-Control-Allow-Headers, so the
+      // preflight failed and the actual POST never went out. The
+      // clock-out and leave paths already use GM_xmlhttpRequest and
+      // worked; this brings syncClockIn into line with them.
       try {
-        fetch(SYNC_ENDPOINT, {
+        GM_xmlhttpRequest({
           method: 'POST',
-          mode: 'cors',
-          credentials: 'omit',
+          url: SYNC_ENDPOINT,
           headers: {
             'Content-Type': 'application/json',
             'X-Client-Secret': CLIENT_SECRET,
           },
-          body: JSON.stringify(body),
-        }).then((resp) => {
-          if (!resp.ok) {
-            console.warn('[LunchTracker] sync failed:', resp.status);
-            return;
-          }
-          return resp.json().then((payload) => {
-            lastSyncedKey = key;
-            setDedupKey(key);
-            console.info('[LunchTracker] synced clock-in:', payload);
-          });
-        }).catch((err) => {
-          console.warn('[LunchTracker] sync error:', err);
+          data: body,
+          timeout: 8000,
+          onload: function (resp) {
+            if (resp.status >= 200 && resp.status < 300) {
+              lastSyncedKey = key;
+              setDedupKey(key);
+              let payload = null;
+              try { payload = JSON.parse(resp.responseText); } catch (e) { /* ignore */ }
+              console.info('[LunchTracker] synced clock-in:', payload || resp.responseText);
+            } else {
+              console.warn('[LunchTracker] sync failed:', resp.status);
+            }
+          },
+          onerror: function () {
+            console.warn('[LunchTracker] sync error: network failure');
+          },
+          ontimeout: function () {
+            console.warn('[LunchTracker] sync timed out');
+          },
         });
       } catch (e) {
         console.warn('[LunchTracker] sync threw:', e);

@@ -384,7 +384,14 @@ func withCORS(next http.HandlerFunc) http.HandlerFunc {
 			w.Header().Set("Access-Control-Allow-Origin", originOrStar(origin))
 			w.Header().Set("Vary", "Origin")
 			w.Header().Set("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
-			w.Header().Set("Access-Control-Allow-Headers", "Content-Type, Accept")
+			// X-Client-Secret is required on every POST (the Nginx
+			// layer enforces it with 403 otherwise). Whitelisting it
+			// here lets the LunchLine MV3 extension POST from
+			// JavaScript using fetch() without tripping CORS. The
+			// Tampermonkey userscript uses GM_xmlhttpRequest and
+			// never triggers a preflight, but we surface this header
+			// for any future browser-driven client too.
+			w.Header().Set("Access-Control-Allow-Headers", "Content-Type, Accept, X-Client-Secret")
 			w.Header().Set("Access-Control-Max-Age", "86400")
 		}
 		if r.Method == http.MethodOptions {
