@@ -7,13 +7,19 @@
 //   days      {YYYY-MM-DD: record}   two workweeks kept
 //   settings  user preferences (see DEFAULT_SETTINGS)
 //   notified  {YYYY-MM-DD: {eligible, headsUp}}  which notifications fired
+//   autoSuppressed  YYYY-MM-DD the user said "not at office" (no auto that day)
 
 import { applyPatch, validatePatch, prune, isEmpty } from './merge.js';
+import { DEFAULT_PROBE_URL, cleanProbeUrl } from './office.js';
+import { parseHHMM } from './auto.js';
 
 export const DEFAULT_SETTINGS = Object.freeze({
   notifyEligible: true, // notification when the 6h45m mark is reached
   headsUpMinutes: 10,   // extra notification N minutes before; 0 = off
-  autoCheckIn: false,   // Phase 3: office-network auto clock-in
+  autoCheckIn: false,   // clock in automatically when the office network is detected
+  autoWindowStart: '07:00',
+  autoWindowEnd: '14:00',
+  probeUrl: DEFAULT_PROBE_URL,
 });
 
 const sameRecord = (a, b) =>
@@ -42,11 +48,14 @@ export function createStore(area) {
    * Validate and merge `patch` into `date`. Resolves {record, applied,
    * changed}. Rejects with MergeError on invalid input.
    */
-  function updateDay(date, patch, now = new Date()) {
+  function updateDay(date, patch, now = new Date(), { ifAbsent = false } = {}) {
     return serialized(async () => {
       validatePatch(date, patch, now);
       const days = await getDays();
       const cur = days[date] || null;
+      // Auto clock-in only fills an empty day; checked inside the lock so
+      // two triggers racing can't both write.
+      if (ifAbsent && cur && (cur.clockIn || cur.leave)) return { record: cur, applied: false, changed: false };
       const { record, applied } = applyPatch(cur, patch, date);
       if (!applied) return { record, applied, changed: false };
       if (sameRecord(cur, record)) return { record: cur, applied, changed: false };
@@ -78,6 +87,20 @@ export function createStore(area) {
         next.headsUpMinutes = partial.headsUpMinutes;
       }
       if (typeof partial.autoCheckIn === 'boolean') next.autoCheckIn = partial.autoCheckIn;
+      for (const k of ['autoWindowStart', 'autoWindowEnd']) {
+        if (k in partial) {
+          if (parseHHMM(partial[k]) === null) throw new Error(`${k} must be HH:MM`);
+          next[k] = partial[k];
+        }
+      }
+      if (parseHHMM(next.autoWindowStart) >= parseHHMM(next.autoWindowEnd)) {
+        throw new Error('The auto window must start before it ends');
+      }
+      if ('probeUrl' in partial) {
+        const url = cleanProbeUrl(partial.probeUrl);
+        if (!url) throw new Error('Office check URL must be an https:// address');
+        next.probeUrl = url;
+      }
       await area.set({ settings: next });
       return next;
     });
@@ -95,9 +118,21 @@ export function createStore(area) {
     });
   }
 
-  function clearAll() {
-    return serialized(() => area.set({ days: {}, notified: {} }));
+  async function getSuppressedDate() {
+    const { autoSuppressed } = await area.get('autoSuppressed');
+    return typeof autoSuppressed === 'string' ? autoSuppressed : '';
   }
 
-  return { getDays, getSettings, updateDay, deleteDay, setSettings, markNotified, clearAll };
+  function suppressAuto(date) {
+    return serialized(() => area.set({ autoSuppressed: date }));
+  }
+
+  function clearAll() {
+    return serialized(() => area.set({ days: {}, notified: {}, autoSuppressed: '' }));
+  }
+
+  return {
+    getDays, getSettings, updateDay, deleteDay, setSettings, markNotified, clearAll,
+    getSuppressedDate, suppressAuto,
+  };
 }

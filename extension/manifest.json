@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Lunch Tracker",
-  "version": "2.0.0",
+  "version": "2.1.0",
   "description": "Counts down to lunch eligibility (6h 45m after clock-in). Reads your clock-in from Pathao HRMS; works without any server.",
   "minimum_chrome_version": "120",
   "icons": {
@@ -10,7 +10,8 @@
     "48": "icons/icon-48.png",
     "128": "icons/icon-128.png"
   },
-  "permissions": ["alarms", "storage", "notifications"],
+  "permissions": ["alarms", "storage", "notifications", "idle"],
+  "host_permissions": ["https://pathaohr.live/*", "https://*.pathaohr.live/*", "https://*.pathao.com/*"],
   "background": {
     "service_worker": "background.js",
     "type": "module"

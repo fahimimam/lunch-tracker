@@ -16,6 +16,8 @@ import { STATUS } from './src/policy.js';
 import { ymd, formatClock, fmtBadge } from './src/time.js';
 import { normalizeCheckedIn } from './src/hrms-parse.js';
 import { MergeError } from './src/merge.js';
+import { probe } from './src/office.js';
+import { autoDecision } from './src/auto.js';
 
 const store = createStore(chrome.storage.local);
 
@@ -24,6 +26,8 @@ const HRMS_URL = 'https://pathaohr.live/people';
 const ALARM_TICK = 'tick';         // every minute: badge + day rollover
 const ALARM_ELIGIBLE = 'eligible'; // one-shot at clock-in + 6h45m
 const ALARM_HEADS_UP = 'heads-up'; // one-shot N minutes before
+const ALARM_OFFICE = 'office';     // every 5 min while auto check-in is on
+const OFFICE_PERIOD_MIN = 5;
 
 const BADGE = {
   [STATUS.NotClockedIn]: ['#6b6b80', '··'],
@@ -103,6 +107,47 @@ async function notify(kind) {
   });
 }
 
+// ---------------------------------------------------------------------------
+// Auto check-in (office network detection)
+// ---------------------------------------------------------------------------
+
+/**
+ * If auto check-in applies right now, probe the office network and, when
+ * it answers, record a clock-in at this moment with source=auto.
+ * Returns a summary for the options page's "Check now" button.
+ */
+async function maybeAutoCheckIn(trigger, { force = false } = {}) {
+  const now = new Date();
+  const [settings, state, suppressedDate] = await Promise.all([
+    store.getSettings(), currentState(now), store.getSuppressedDate(),
+  ]);
+  const decision = autoDecision({ settings, state, now, suppressedDate });
+  if (!decision.go && !force) return { trigger, decision };
+
+  const net = await probe(settings.probeUrl);
+  if (!decision.go || !net.reachable) return { trigger, decision, net };
+
+  const clockIn = formatClock(now);
+  const res = await store.updateDay(state.date, { clockIn, source: 'auto' }, now, { ifAbsent: true });
+  if (res.changed) {
+    await refresh();
+    chrome.notifications.create(`auto-${state.date}`, {
+      type: 'basic',
+      iconUrl: 'icons/icon-128.png',
+      title: `Auto clocked in at ${clockIn.replace(/:\d\d (AM|PM)$/, ' $1')}`,
+      message: 'Office network detected. Open HRMS to replace this with your real punch time. Not at the office? Undo it from the popup.',
+      priority: 1,
+    });
+  }
+  return { trigger, decision, net, clockedIn: res.changed ? clockIn : '' };
+}
+
+async function armOfficeAlarm() {
+  const { autoCheckIn } = await store.getSettings();
+  if (autoCheckIn) await chrome.alarms.create(ALARM_OFFICE, { periodInMinutes: OFFICE_PERIOD_MIN });
+  else await chrome.alarms.clear(ALARM_OFFICE);
+}
+
 function sourceLabel(src) {
   return { hrms: 'from HRMS', manual: 'entered manually', auto: 'auto-detected' }[src] || 'from HRMS';
 }
@@ -134,9 +179,23 @@ const popupActions = {
   },
   'get-settings': async () => ({ settings: await store.getSettings() }),
   async 'set-settings'(msg) {
+    const before = await store.getSettings();
     const settings = await store.setSettings(msg.settings || {});
+    await armOfficeAlarm();
     await refresh();
+    // Turning auto on should act immediately, not in 5 minutes.
+    if (settings.autoCheckIn && !before.autoCheckIn) maybeAutoCheckIn('enabled').catch(() => {});
     return { settings };
+  },
+  // Options "Check now": always probes, and clocks in if auto applies.
+  'check-office': () => maybeAutoCheckIn('manual-check', { force: true }),
+  // Popup "Not at office? Undo": drop today's auto clock-in, no more auto today.
+  async 'not-at-office'() {
+    const date = ymd(new Date());
+    const days = await store.getDays();
+    if (days[date] && days[date].source === 'auto') await store.deleteDay(date);
+    await store.suppressAuto(date);
+    return { state: await refresh() };
   },
   async 'export'() {
     return { days: await store.getDays(), exportedAt: new Date().toISOString() };
@@ -190,10 +249,21 @@ chrome.alarms.onAlarm.addListener((alarm) => {
   if (alarm.name === ALARM_ELIGIBLE) notify('eligible').finally(refresh);
   else if (alarm.name === ALARM_HEADS_UP) notify('headsUp');
   else if (alarm.name === ALARM_TICK) refresh();
+  else if (alarm.name === ALARM_OFFICE) maybeAutoCheckIn('alarm');
+});
+
+// Back at the laptop (unlocked / woke from sleep): the likeliest moment
+// to have just arrived at the office.
+chrome.idle.onStateChanged.addListener((s) => {
+  if (s === 'active') maybeAutoCheckIn('idle-active');
 });
 
 chrome.notifications.onClicked.addListener((id) => {
   chrome.notifications.clear(id);
+  if (id.startsWith('auto-')) {
+    chrome.tabs.create({ url: HRMS_URL }); // confirm the real punch
+    return;
+  }
   // openPopup needs a focused normal window; fall back to the options page.
   const fallback = () => chrome.runtime.openOptionsPage();
   if (chrome.action.openPopup) chrome.action.openPopup().catch(fallback);
@@ -212,7 +282,9 @@ chrome.runtime.onStartup.addListener(boot);
 async function boot() {
   // Re-creating an alarm with the same name replaces it; cheap and idempotent.
   await chrome.alarms.create(ALARM_TICK, { periodInMinutes: 1, delayInMinutes: 1 });
+  await armOfficeAlarm();
   await refresh();
+  await maybeAutoCheckIn('startup');
 }
 
 // Every wake-up (alarm, message, startup) re-runs the module, so make sure

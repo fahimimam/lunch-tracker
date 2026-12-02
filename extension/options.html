@@ -19,7 +19,7 @@
       <ol>
         <li><strong>Pin the extension.</strong> Click the puzzle-piece icon in Chrome's toolbar, then the pin next to <em>Lunch Tracker</em>. The badge shows the time left.</li>
         <li><strong>Open HRMS once a day</strong> (<a href="https://pathaohr.live/people" target="_blank" rel="noopener">pathaohr.live/people</a>) after you punch in. Your <em>Checked In</em> time is picked up automatically.</li>
-        <li><strong>That's it.</strong> You get a notification when you're eligible. Can't reach HRMS? Use <em>Clock in now</em> in the popup; a later HRMS reading always replaces it.</li>
+        <li><strong>That's it.</strong> You get a notification when you're eligible. Can't reach HRMS? Use <em>Clock in now</em> in the popup; a later HRMS reading always replaces it. Or turn on <a href="#auto-card">Auto clock-in</a> below.</li>
       </ol>
       <button id="welcome-done" class="btn primary" type="button">Got it</button>
     </section>
@@ -38,6 +38,23 @@
         </select>
       </label>
       <p id="settings-feedback" class="feedback" role="status"></p>
+    </section>
+
+    <section class="card" id="auto-card">
+      <h2>Auto clock-in <span class="dim">(optional)</span></h2>
+      <label class="check"><input id="autoCheckIn" type="checkbox"> Clock me in automatically when I'm on the office network</label>
+      <p class="explain-p">Chrome can't see Wi-Fi names, so the extension checks whether HRMS answers. HRMS only answers on the office network. The first time it does on a workday (inside the hours below), you're clocked in at that moment, marked <span class="src" data-src="auto">auto</span>. That's never earlier than your real punch, so the countdown can only run <em>late</em>, never early. Opening HRMS replaces it with your real time.</p>
+      <p class="explain-p dim">On an office VPN from home, HRMS answers there too. Leave this off, or use <em>Not at office? Undo</em> in the popup, which also stops auto for the rest of that day.</p>
+      <div class="field">
+        <span>Only between</span>
+        <span class="inline"><input id="autoWindowStart" type="time"> and <input id="autoWindowEnd" type="time"></span>
+      </div>
+      <details class="advanced">
+        <summary>Advanced</summary>
+        <label class="field"><span>Office check URL</span><input id="probeUrl" type="url" spellcheck="false" placeholder="https://pathaohr.live/"></label>
+      </details>
+      <div class="row-actions"><button id="check-office" class="btn ghost" type="button">Check now</button></div>
+      <p id="office-status" class="feedback" role="status"></p>
     </section>
 
     <section class="card">
@@ -59,7 +76,7 @@
       <ul class="explain">
         <li><strong>Where the clock-in comes from.</strong> Each day keeps one clock-in, tagged with its source. <span class="src" data-src="hrms">HRMS</span> (read from the HRMS page) beats <span class="src" data-src="manual">manual</span> (your button press) beats <span class="src" data-src="auto">auto</span>. A lower source never overwrites a higher one.</li>
         <li><strong>Read-only on HRMS.</strong> The extension only reads the <em>Checked In</em> time on HRMS pages. It never clicks, changes or submits anything there, and it doesn't affect your real attendance.</li>
-        <li><strong>Privacy.</strong> Everything stays in this browser (<code>chrome.storage.local</code>). Nothing is sent anywhere. Two weeks of history are kept.</li>
+        <li><strong>Privacy.</strong> Everything stays in this browser (<code>chrome.storage.local</code>). Two weeks of history are kept. The only network request the extension makes is the optional office check: a bare request to HRMS that sends no cookies and no data, and reads nothing back.</li>
         <li><strong>After midnight</strong> HRMS can still show yesterday's time. Times more than 15 minutes in the future are ignored for that reason.</li>
       </ul>
     </section>

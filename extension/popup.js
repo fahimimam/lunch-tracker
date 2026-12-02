@@ -80,7 +80,10 @@ function renderHint(s) {
   if (s.status === STATUS.NotClockedIn) {
     text = 'Open HRMS once today and your clock-in is picked up automatically.';
   } else if ((s.status === STATUS.ClockedIn || s.status === STATUS.Eligible) && s.source !== 'hrms') {
-    text = `This clock-in is ${s.source === 'auto' ? 'auto-detected' : 'manual'}. Open HRMS to replace it with your real punch time.`;
+    text = s.source === 'auto'
+      ? 'Auto-detected when your laptop joined the office network, so it may be later than your real punch.'
+      : 'This clock-in is manual.';
+    text += ' Open HRMS to replace it with your real punch time.';
   }
   $('hint').hidden = !text;
   $('hint-text').textContent = text;
@@ -97,7 +100,10 @@ function renderActions(s) {
     case STATUS.Eligible:
       b.push(button('Clock out', s.status === STATUS.Eligible ? 'primary' : '', () => send('clock-out'),
         s.status === STATUS.Eligible ? null : 'Not eligible yet. Clock out anyway?'));
-      if (s.source !== 'hrms') {
+      if (s.source === 'auto') {
+        b.push(button('Not at office? Undo', 'ghost', () => send('not-at-office'),
+          'Remove the auto clock-in and stop auto for today?'));
+      } else if (s.source === 'manual') {
         b.push(button('Undo clock-in', 'ghost', () => send('delete-day', { date: s.date }), 'Remove today\'s clock-in?'));
       }
       b.push(button('On leave', 'ghost', () => send('set-leave', { leave: true }), 'Mark today as leave?'));

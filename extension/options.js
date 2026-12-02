@@ -35,29 +35,77 @@ $('welcome-done').addEventListener('click', () => {
 
 // ---- Settings --------------------------------------------------------------
 
-async function loadSettings() {
-  const { settings } = await send('get-settings');
+function showSettings(settings) {
   $('notifyEligible').checked = settings.notifyEligible;
   $('headsUpMinutes').value = String(settings.headsUpMinutes);
   $('headsUpMinutes').disabled = !settings.notifyEligible;
+  $('autoCheckIn').checked = settings.autoCheckIn;
+  $('autoWindowStart').value = settings.autoWindowStart;
+  $('autoWindowEnd').value = settings.autoWindowEnd;
+  $('probeUrl').value = settings.probeUrl;
+  for (const id of ['autoWindowStart', 'autoWindowEnd', 'probeUrl']) $(id).disabled = !settings.autoCheckIn;
 }
 
-async function saveSettings() {
+async function loadSettings() {
+  const { settings } = await send('get-settings');
+  showSettings(settings);
+}
+
+async function save(partial, feedbackId) {
   try {
-    const { settings } = await send('set-settings', {
-      settings: {
-        notifyEligible: $('notifyEligible').checked,
-        headsUpMinutes: Number($('headsUpMinutes').value),
-      },
-    });
-    $('headsUpMinutes').disabled = !settings.notifyEligible;
-    feedback('settings-feedback', 'Saved.');
+    const { settings } = await send('set-settings', { settings: partial });
+    showSettings(settings);
+    feedback(feedbackId, 'Saved.');
   } catch (e) {
-    feedback('settings-feedback', e.message, 'err');
+    feedback(feedbackId, e.message, 'err');
+    loadSettings(); // put the stored values back
   }
 }
-$('notifyEligible').addEventListener('change', saveSettings);
-$('headsUpMinutes').addEventListener('change', saveSettings);
+$('notifyEligible').addEventListener('change', () =>
+  save({ notifyEligible: $('notifyEligible').checked }, 'settings-feedback'));
+$('headsUpMinutes').addEventListener('change', () =>
+  save({ headsUpMinutes: Number($('headsUpMinutes').value) }, 'settings-feedback'));
+$('autoCheckIn').addEventListener('change', () => save({ autoCheckIn: $('autoCheckIn').checked }, 'office-status'));
+for (const id of ['autoWindowStart', 'autoWindowEnd', 'probeUrl']) {
+  $(id).addEventListener('change', () => save({ [id]: $(id).value }, 'office-status'));
+}
+
+// ---- Office check ----------------------------------------------------------
+
+const REASONS = {
+  disabled: 'auto clock-in is off',
+  'off-day': "today is an off day",
+  'already-recorded': 'today already has a clock-in or leave',
+  'suppressed-today': 'you chose "Not at office" today',
+  'outside-window': 'it is outside your auto hours',
+  'bad-window': 'the auto hours are invalid',
+};
+
+$('check-office').addEventListener('click', async () => {
+  const btn = $('check-office');
+  btn.disabled = true;
+  feedback('office-status', 'Checking…', '');
+  try {
+    const r = await send('check-office');
+    let text;
+    let kind = 'ok';
+    if (r.net && r.net.reachable) {
+      text = `HRMS answered in ${r.net.ms} ms: you're on the office network.`;
+      if (r.clockedIn) text += ` Clocked in automatically at ${r.clockedIn}.`;
+      else if (r.decision && !r.decision.go) text += ` No auto clock-in because ${REASONS[r.decision.reason] || r.decision.reason}.`;
+    } else {
+      kind = '';
+      text = `HRMS didn't answer (${(r.net && r.net.error) || 'no response'}): you're not on the office network.`;
+    }
+    const f = $('office-status');
+    f.textContent = text;
+    f.className = `feedback ${kind}`.trim();
+  } catch (e) {
+    feedback('office-status', e.message, 'err');
+  } finally {
+    btn.disabled = false;
+  }
+});
 
 // ---- History ---------------------------------------------------------------
 

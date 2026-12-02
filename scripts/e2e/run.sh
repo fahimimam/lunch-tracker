@@ -10,4 +10,4 @@ openssl req -x509 -newkey rsa:2048 -nodes -keyout "$TMP/key.pem" -out "$TMP/cert
   -subj "/CN=pathaohr.live" -addext "subjectAltName=DNS:pathaohr.live" 2>/dev/null
 python3 "$HERE/serve.py" "$HERE/www" "$TMP/cert.pem" "$TMP/key.pem" & SRV=$!
 sleep 0.8
-node "$HERE/e2e.mjs" "$CH" "$ROOT/extension" "$TMP"
+node "$HERE/e2e.mjs" "$CH" "$ROOT/extension" "${E2E_OUT:-$TMP}"

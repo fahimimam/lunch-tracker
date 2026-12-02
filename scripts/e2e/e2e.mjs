@@ -151,6 +151,54 @@ try {
   await msg({ type: 'clear-clock-out' });
   st = await msg({ type: 'get-state' });
   if (!weekend) check('undo clock-out → ClockedIn', st.state.status === 'ClockedIn');
+
+  // ---- Auto clock-in (office network = fake HRMS answers) ----------------
+  if (!weekend) {
+    await msg({ type: 'clear-all' });
+    const on = await msg({ type: 'set-settings', settings: { autoCheckIn: true, autoWindowStart: '00:00', autoWindowEnd: '23:59' } });
+    check('auto clock-in can be enabled', on.ok && on.settings.autoCheckIn === true, on.error || '');
+    await sleep(2000); // enabling triggers an immediate check
+    st = await msg({ type: 'get-state' });
+    check('enabling auto clocks in when the office network answers', st.state.status === 'ClockedIn' && st.state.source === 'auto', st.state.clockIn);
+    const officeAlarm = await evalIn(popup.sessionId, "chrome.alarms.get('office')");
+    check('office alarm armed every 5 min', officeAlarm && officeAlarm.periodInMinutes === 5);
+
+    await cdp('Page.reload', {}, popup.sessionId); await sleep(1200);
+    await shot(popup.sessionId, 'popup-auto.png');
+    const undoLabel = await evalIn(popup.sessionId, "[...document.querySelectorAll('#actions button')].map(b => b.textContent).join('|')");
+    check('popup offers "Not at office? Undo" for auto', undoLabel.includes('Not at office? Undo'), undoLabel);
+
+    await msg({ type: 'not-at-office' });
+    st = await msg({ type: 'get-state' });
+    check('"Not at office" removes the auto clock-in', st.state.status === 'NotClockedIn');
+    let chk = await msg({ type: 'check-office' });
+    st = await msg({ type: 'get-state' });
+    check('no auto again the same day after "Not at office"', chk.net.reachable && chk.decision.reason === 'suppressed-today' && st.state.status === 'NotClockedIn',
+      `${chk.decision.reason}`);
+
+    await msg({ type: 'clear-all' });
+    await msg({ type: 'set-settings', settings: { probeUrl: 'https://office-check.invalid/' } });
+    chk = await msg({ type: 'check-office' });
+    st = await msg({ type: 'get-state' });
+    check('unreachable office host: no clock-in', chk.net.reachable === false && st.state.status === 'NotClockedIn', chk.net.error);
+
+    await msg({ type: 'set-settings', settings: { probeUrl: 'https://pathaohr.live/' } });
+    chk = await msg({ type: 'check-office' });
+    check('"Check now" clocks in via auto', !!chk.clockedIn, chk.clockedIn);
+    const hrms2 = await openPage('https://pathaohr.live/people');
+    await sleep(3500);
+    st = await msg({ type: 'get-state' });
+    check('opening HRMS replaces the auto time', st.state.source === 'hrms', st.state.clockIn);
+    await cdp('Target.closeTarget', { targetId: hrms2.targetId });
+
+    await msg({ type: 'set-settings', settings: { autoCheckIn: false } });
+    const gone = await evalIn(popup.sessionId, "chrome.alarms.get('office')");
+    check('disabling auto clears the office alarm', !gone);
+
+    const opts2 = await openPage(`chrome-extension://${extId}/options.html`, 900, 1500);
+    await sleep(500);
+    await shot(opts2.sessionId, 'options-auto.png');
+  }
 } catch (e) {
   check('harness', false, e.stack || String(e));
 } finally {
