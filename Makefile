@@ -1,6 +1,8 @@
 # Lunch Tracker — developer shortcuts.
 #
-#   make test     go vet + all Go tests (race detector on)
+#   make test     Go (vet + race tests) and extension tests
+#   make e2e      load the extension in Chromium for Testing against a fake HRMS page
+#                 (needs Playwright's cached Chromium: npx playwright install chromium)
 #   make run      run the server locally (legacy routes on, data in ./data.json)
 #   make build    build for this machine        -> ./lunch-tracker
 #   make linux    cross-compile linux/amd64      -> ./lunch-tracker.linux
@@ -13,13 +15,21 @@ VERSION  ?= $(shell git describe --tags --always --dirty 2>/dev/null || echo dev
 LDFLAGS  := -trimpath -ldflags="-s -w -X main.version=$(VERSION)"
 ADDR     ?= 127.0.0.1:5000
 
-.PHONY: all test run build linux pair clean
+.PHONY: all test test-go test-ext e2e run build linux pair clean
 
 all: test linux
 
-test:
+test: test-go test-ext
+
+test-go:
 	$(GO) vet ./...
 	$(GO) test -race ./...
+
+test-ext:
+	node --test extension/test/
+
+e2e:
+	scripts/e2e/run.sh
 
 run:
 	LUNCH_ADDR=$(ADDR) LUNCH_LEGACY_API=1 $(GO) run $(PKG)

@@ -1,0 +1,162 @@
+// End-to-end check of the extension in a real Chromium, driven over CDP
+// with Node's built-in WebSocket (no dependencies).
+import { spawn } from 'node:child_process';
+import { mkdtempSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+
+const [, , CHROME, EXT, OUT] = process.argv;
+const PORT = 9333;
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const results = [];
+const check = (name, ok, detail = '') => { results.push({ name, ok, detail }); console.log(`${ok ? 'PASS' : 'FAIL'}  ${name}${detail ? '  — ' + detail : ''}`); };
+
+const profile = mkdtempSync(join(tmpdir(), 'lt-e2e-'));
+const chrome = spawn(CHROME, [
+  `--user-data-dir=${profile}`, `--remote-debugging-port=${PORT}`,
+  `--disable-extensions-except=${EXT}`, `--load-extension=${EXT}`,
+  '--headless=new', '--no-first-run', '--no-default-browser-check',
+  '--host-resolver-rules=MAP pathaohr.live 127.0.0.1:8443', '--ignore-certificate-errors',
+  'about:blank',
+], { stdio: 'ignore' });
+
+let ws, id = 0;
+const pending = new Map();
+function cdp(method, params = {}, sessionId) {
+  return new Promise((resolve, reject) => {
+    const i = ++id;
+    pending.set(i, { resolve, reject });
+    ws.send(JSON.stringify({ id: i, method, params, sessionId }));
+  });
+}
+async function evalIn(sessionId, expression) {
+  const r = await cdp('Runtime.evaluate', { expression, awaitPromise: true, returnByValue: true }, sessionId);
+  if (r.exceptionDetails) throw new Error(r.exceptionDetails.exception?.description || r.exceptionDetails.text);
+  return r.result.value;
+}
+async function openPage(url, width = 1100, height = 800) {
+  const { targetId } = await cdp('Target.createTarget', { url });
+  const { sessionId } = await cdp('Target.attachToTarget', { targetId, flatten: true });
+  await cdp('Page.enable', {}, sessionId);
+  await cdp('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: 2, mobile: false }, sessionId);
+  await sleep(1200);
+  const href = await evalIn(sessionId, 'location.href');
+  if (!href.startsWith(url.split('#')[0])) throw new Error(`navigation to ${url} ended at ${href}`);
+  return { targetId, sessionId };
+}
+async function shot(sessionId, file) {
+  const { data } = await cdp('Page.captureScreenshot', { format: 'png', captureBeyondViewport: false }, sessionId);
+  writeFileSync(join(OUT, file), Buffer.from(data, 'base64'));
+}
+
+try {
+  let ver;
+  for (let i = 0; i < 50 && !ver; i++) {
+    try { ver = await (await fetch(`http://127.0.0.1:${PORT}/json/version`)).json(); } catch { await sleep(200); }
+  }
+  ws = new WebSocket(ver.webSocketDebuggerUrl);
+  await new Promise((r) => ws.addEventListener('open', r));
+  ws.addEventListener('message', (ev) => {
+    const m = JSON.parse(ev.data);
+    if (m.id && pending.has(m.id)) {
+      const p = pending.get(m.id); pending.delete(m.id);
+      m.error ? p.reject(new Error(m.error.message)) : p.resolve(m.result);
+    }
+  });
+
+  // Find the extension's service worker → extension id.
+  let extId;
+  for (let i = 0; i < 30 && !extId; i++) {
+    const { targetInfos } = await cdp('Target.getTargets');
+    for (const t of targetInfos.filter((t) => t.type === 'service_worker' && t.url.startsWith('chrome-extension://'))) {
+      const { sessionId } = await cdp('Target.attachToTarget', { targetId: t.targetId, flatten: true });
+      const name = await evalIn(sessionId, 'chrome.runtime.getManifest().name').catch(() => '');
+      await cdp('Target.detachFromTarget', { sessionId });
+      if (name === 'Lunch Tracker') { extId = new URL(t.url).host; break; }
+    }
+    if (!extId) await sleep(300);
+  }
+  check('extension service worker started', !!extId, extId);
+
+  // The install flow should have opened the welcome page.
+  await sleep(1500);
+  const { targetInfos } = await cdp('Target.getTargets');
+  check('welcome page opened on install', targetInfos.some((t) => t.url.includes(`${extId}/options.html#welcome`)));
+
+  // Popup context (an extension page, so chrome.* APIs work).
+  const popup = await openPage(`chrome-extension://${extId}/popup.html`, 330, 520);
+  const msg = (m) => evalIn(popup.sessionId, `chrome.runtime.sendMessage(${JSON.stringify(m)})`);
+
+  let st = await msg({ type: 'get-state' });
+  check('initial state is NotClockedIn (or Weekend)', st.ok && ['NotClockedIn', 'Weekend'].includes(st.state.status), st.state.status);
+  const weekend = st.state.status === 'Weekend';
+
+  // Manual clock-in from the popup.
+  const manual = await msg({ type: 'clock-in' });
+  st = await msg({ type: 'get-state' });
+  check('manual clock-in stored with source=manual', manual.ok && st.days[st.state.date]?.source === 'manual', st.days[st.state.date]?.clockIn);
+  if (!weekend) check('status ClockedIn after manual clock-in', st.state.status === 'ClockedIn', st.state.message);
+
+  // HRMS page: content script should read "Checked In" and replace the manual time.
+  const hrms = await openPage('https://pathaohr.live/people');
+  await sleep(3500); // SPA renders after 1.5s; debounce 0.4s
+  const expected = await evalIn(hrms.sessionId, 'window.__expected');
+  st = await msg({ type: 'get-state' });
+  const rec = st.days[st.state.date];
+  const norm = expected && expected.replace(/^0/, '').toUpperCase();
+  check('HRMS clock-in read by content script', rec?.source === 'hrms', `${rec?.clockIn} (page showed "${expected}")`);
+  check('HRMS time normalised to h:mm:ss AM/PM', rec?.clockIn === norm, `${rec?.clockIn} vs ${norm}`);
+
+  // A later manual press must NOT override HRMS.
+  const again = await msg({ type: 'clock-in' });
+  st = await msg({ type: 'get-state' });
+  check('manual cannot override HRMS (applied=false)', again.applied === false && st.days[st.state.date].source === 'hrms');
+
+  if (!weekend) {
+    const badge = await evalIn(popup.sessionId, 'chrome.action.getBadgeText({})');
+    check('badge shows time remaining', /^\d+h\d\d$|^\d+m$/.test(badge), JSON.stringify(badge));
+    const alarm = await evalIn(popup.sessionId, "chrome.alarms.get('eligible')");
+    check('eligible alarm armed at target', alarm && Math.abs(alarm.scheduledTime - st.state.targetMs) < 1000,
+      alarm ? new Date(alarm.scheduledTime).toLocaleTimeString() : 'none');
+  }
+
+  // Forbidden: content scripts may only send hrms-clockin. Simulate by
+  // checking the router rejects an unknown type from an extension page too.
+  const unknown = await msg({ type: 'bogus' });
+  check('unknown message rejected', unknown.ok === false);
+
+  // Screenshots: popup (re-render) and options.
+  await cdp('Page.reload', {}, popup.sessionId); await sleep(1200);
+  await shot(popup.sessionId, 'popup.png');
+  const opts = await openPage(`chrome-extension://${extId}/options.html#welcome`, 900, 1300);
+  await sleep(500);
+  await shot(opts.sessionId, 'options.png');
+  const rows = await evalIn(opts.sessionId, "document.querySelectorAll('#history tr').length");
+  const saved = await evalIn(opts.sessionId, "chrome.runtime.sendMessage({type:'set-settings', settings:{headsUpMinutes:15}})");
+  check('options page (opened in a tab) can save settings', saved.ok === true && saved.settings.headsUpMinutes === 15, JSON.stringify(saved).slice(0, 80));
+  check('options history lists today', rows === 1, `${rows} row(s)`);
+
+  // Leave then clear; clock-out then undo.
+  await msg({ type: 'set-leave', leave: true });
+  st = await msg({ type: 'get-state' });
+  if (!weekend) check('leave → OnLeave', st.state.status === 'OnLeave');
+  await msg({ type: 'set-leave', leave: false });
+  st = await msg({ type: 'get-state' });
+  if (!weekend) check('clear leave → back to ClockedIn with HRMS time', st.state.status === 'ClockedIn' && st.state.source === 'hrms');
+  await msg({ type: 'clock-out' });
+  st = await msg({ type: 'get-state' });
+  if (!weekend) check('clock-out → ClockedOut (not eligible)', st.state.status === 'ClockedOut' && st.state.eligible === false, st.state.message);
+  await cdp('Page.reload', {}, popup.sessionId); await sleep(1200);
+  await shot(popup.sessionId, 'popup-clockedout.png');
+  await msg({ type: 'clear-clock-out' });
+  st = await msg({ type: 'get-state' });
+  if (!weekend) check('undo clock-out → ClockedIn', st.state.status === 'ClockedIn');
+} catch (e) {
+  check('harness', false, e.stack || String(e));
+} finally {
+  try { ws?.close(); } catch {}
+  chrome.kill();
+  const failed = results.filter((r) => !r.ok).length;
+  console.log(`\n${results.length - failed}/${results.length} passed`);
+  process.exit(failed ? 1 : 0);
+}

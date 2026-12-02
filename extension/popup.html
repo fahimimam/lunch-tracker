@@ -1,0 +1,38 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Lunch Tracker</title>
+  <link rel="stylesheet" href="ui.css">
+  <link rel="stylesheet" href="popup.css">
+</head>
+<body>
+  <header class="hdr">
+    <span class="brand">Lunch Tracker</span>
+    <button id="options" class="icon-btn" type="button" title="Settings &amp; history">⚙</button>
+  </header>
+
+  <main>
+    <p class="status"><span id="headline">Loading…</span> <span id="pill" class="pill"></span></p>
+    <p id="countdown" class="countdown" hidden></p>
+    <p id="message" class="meta"></p>
+
+    <div id="rows" class="rows"></div>
+
+    <p id="hint" class="hint" hidden>
+      <span id="hint-text"></span>
+      <button id="open-hrms" class="link" type="button">Open HRMS</button>
+    </p>
+
+    <div id="actions" class="actions"></div>
+    <p id="feedback" class="feedback" role="status"></p>
+  </main>
+
+  <details id="week-wrap" class="week-wrap">
+    <summary>This week</summary>
+    <table class="week"><thead><tr><th>Day</th><th>In</th><th>Out</th><th>Result</th></tr></thead><tbody id="week"></tbody></table>
+  </details>
+
+  <script type="module" src="popup.js"></script>
+</body>
+</html>
