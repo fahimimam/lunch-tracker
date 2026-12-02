@@ -35,7 +35,7 @@ cd "$PROJECT_DIR"
 # Build the package directory, not a single file: widget.go uses
 # //go:embed widget.go.tmpl, and embedding only works when the embed
 # directive's source file is compiled in the same `go build` invocation.
-GOOS=linux GOARCH=amd64 go build -ldflags="-s -w" -trimpath -o "$LOCAL_BIN" .
+CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -ldflags="-s -w -X main.version=$(git describe --tags --always --dirty 2>/dev/null || echo dev)" -o "$LOCAL_BIN" ./server/cmd/lunch-tracker
 
 echo ""
 echo "📊 Build stats:"

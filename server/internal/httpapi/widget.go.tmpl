@@ -329,6 +329,13 @@
 
     {{if not .State.Weekend}}
     <div class="actions">
+      {{if eq .State.Status "NotClockedIn"}}
+      <button class="btn primary" id="clockInBtn"
+              data-action="clockin"
+              data-date="{{.State.Date}}">
+        Clock In
+      </button>
+      {{end}}
       {{if eq .State.Status "ClockedIn"}}
       <button class="btn primary" id="clockOutBtn"
               data-action="clockout"
@@ -371,12 +378,26 @@
 (function () {
   'use strict';
 
-  // -------- Shared client secret ----------------------------------
-  // Mirrors the value in lunch-tracker.user.js. Validated at the Nginx
-  // layer so the Go backend never sees unauthenticated traffic.
-  // If you rotate, update this, the userscript constant, and the nginx
-  // `if` block in tandem.
-  var CLIENT_SECRET = 'f128d39831612671b5172930f12b40f5753d9105746538a434184282bb09ec8d';
+  // -------- Legacy proxy header -------------------------------------
+  // Only used by deployments that still gate POSTs at the reverse proxy
+  // with X-Client-Secret. Injected from LUNCH_LEGACY_CLIENT_SECRET;
+  // empty otherwise. Superseded by per-device tokens on /api/v1.
+  var CLIENT_SECRET = {{.LegacySecret}};
+
+  // "h:mm:ss AM/PM" for the current local time, matching HRMS. Built by
+  // hand so the format is identical in every browser.
+  function nowClock() {
+    var d = new Date();
+    var h = d.getHours(), ampm = h >= 12 ? 'PM' : 'AM';
+    h = h % 12; if (h === 0) h = 12;
+    return h + ':' + String(d.getMinutes()).padStart(2, '0') + ':' +
+           String(d.getSeconds()).padStart(2, '0') + ' ' + ampm;
+  }
+  function postHeaders() {
+    var h = { 'Content-Type': 'application/json' };
+    if (CLIENT_SECRET) h['X-Client-Secret'] = CLIENT_SECRET;
+    return h;
+  }
 
   // -------- Theme toggle (persists in localStorage) ----------------
   var THEME_KEY = 'lunch-tracker.theme';
@@ -418,6 +439,7 @@
   var statusEl    = document.getElementById('statusPill');
   var leaveBtn    = document.getElementById('leaveBtn');
   var clockOutBtn = document.getElementById('clockOutBtn');
+  var clockInBtn  = document.getElementById('clockInBtn');
   var feedbackEl  = document.getElementById('actionFeedback');
 
   var status   = statusEl   ? statusEl.getAttribute('data-status')   : '';
@@ -479,6 +501,43 @@
     }
   }
 
+  // -------- Clock In -------------------------------------------------
+  // Manual clock-in for when the HRMS page is unreachable. We POST
+  // the user's current wall-clock time (in the browser's local TZ) as
+  // a hh:mm:ss AM/PM string so the same handleClockIn validation path
+  // used by the Tampermonkey userscript applies. The Go backend already
+  // rejects future times with a 15m slack, so a button press a few
+  // seconds "ahead" of the real clock is harmless.
+  if (clockInBtn) {
+    var idleClockInLabel = 'Clock In';
+    clockInBtn.addEventListener('click', function () {
+      var date = clockInBtn.getAttribute('data-date');
+      if (!date) return;
+      var clockInStr = nowClock();
+
+      if (!window.confirm('Clock in for today (' + date + ') at ' + clockInStr + '?\n\nUse this when HRMS is down and you need to start the lunch-eligibility countdown.')) return;
+
+      setBusy(clockInBtn, true, 'Clocking in...');
+      fetch('/api/lunch/clockin', {
+        method: 'POST',
+        headers: postHeaders(),
+        // source=manual: a later HRMS reading (higher priority) replaces it.
+        body: JSON.stringify({ date: date, clockIn: clockInStr, source: 'manual' })
+      }).then(function (resp) {
+        if (!resp.ok) {
+          return resp.text().then(function (t) {
+            throw new Error('HTTP ' + resp.status + (t ? ': ' + t : ''));
+          });
+        }
+        showBanner('ok', 'Clocked in at ' + clockInStr + '. Reloading to start the countdown...', 1500);
+        setTimeout(function () { window.location.reload(); }, 800);
+      }).catch(function (err) {
+        setBusy(clockInBtn, false, '', idleClockInLabel);
+        showBanner('err', 'Could not clock in: ' + (err && err.message ? err.message : err), 6000);
+      });
+    });
+  }
+
   // -------- Clock Out ------------------------------------------------
   if (clockOutBtn) {
     var idleLabel = 'Clock Out';
@@ -488,11 +547,8 @@
       setBusy(clockOutBtn, true, 'Clocking out...');
       fetch('/api/lunch/clockout', {
         method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'X-Client-Secret': CLIENT_SECRET,
-        },
-        body: JSON.stringify({ date: date })
+        headers: postHeaders(),
+        body: JSON.stringify({ date: date, clockOut: nowClock() })
       }).then(function (resp) {
         if (!resp.ok) {
           return resp.text().then(function (t) {
@@ -521,11 +577,8 @@
       setBusy(leaveBtn, true, action === 'clear' ? 'Clearing...' : 'Marking...');
       fetch('/api/lunch/leave', {
         method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'X-Client-Secret': CLIENT_SECRET,
-        },
-        body: JSON.stringify({ date: '{{.State.Date}}' })
+        headers: postHeaders(),
+        body: JSON.stringify({ date: '{{.State.Date}}', leave: action !== 'clear' })
       }).then(function (resp) {
         if (resp.ok) {
           window.location.reload();
@@ -556,8 +609,7 @@
   (function pollLunchState() {
     setInterval(function () {
       fetch('/api/lunch/state', {
-        credentials: 'omit',
-        headers: { 'X-Client-Secret': CLIENT_SECRET },
+        credentials: 'omit'
       })
         .then(function (r) { return r.ok ? r.json() : null; })
         .then(function (s) {
