@@ -236,4 +236,9 @@ $('open-hrms').addEventListener('click', () => {
   window.close();
 });
 
+// Re-render when data changes underneath us (HRMS read, phone edit pulled in).
+chrome.storage.onChanged.addListener((changes, area) => {
+  if (area === 'local' && changes.days) load();
+});
+
 load().then(() => setInterval(tick, 1000));

@@ -15,8 +15,6 @@
 //	LUNCH_BASE_PATH         URL prefix for app routes (default /api/lunch; "/" for root)
 //	LUNCH_ALLOWED_ORIGINS   comma-separated CORS allow-list
 //	                        (default chrome-extension://*,http://localhost,http://127.0.0.1)
-//	LUNCH_LEGACY_API        "1" to also serve the old unauthenticated /api/lunch/* routes
-//	LUNCH_LEGACY_CLIENT_SECRET  X-Client-Secret the legacy widget sends, if a proxy requires it
 package main
 
 import (
@@ -90,7 +88,6 @@ func serve(dataDir string) error {
 	if err != nil {
 		return fmt.Errorf("open auth: %w", err)
 	}
-	legacy := os.Getenv("LUNCH_LEGACY_API") == "1"
 	base, err := httpapi.CleanBasePath(env("LUNCH_BASE_PATH", httpapi.DefaultBasePath))
 	if err != nil {
 		return err
@@ -100,8 +97,6 @@ func serve(dataDir string) error {
 		Auth:           au,
 		Now:            time.Now,
 		AllowedOrigins: splitList(env("LUNCH_ALLOWED_ORIGINS", defaultOrigins)),
-		Legacy:         legacy,
-		LegacySecret:   os.Getenv("LUNCH_LEGACY_CLIENT_SECRET"),
 		Version:        version,
 		BasePath:       base,
 	})
@@ -115,8 +110,11 @@ func serve(dataDir string) error {
 		WriteTimeout:      15 * time.Second,
 		IdleTimeout:       60 * time.Second,
 	}
-	log.Printf("%s listening on %s (base=%q, tz=%s, data=%s, records=%d, legacy=%v)",
-		version, addr, base, time.Local, dataDir, st.Len(), legacy)
+	log.Printf("%s listening on %s (base=%q, tz=%s, data=%s, records=%d)",
+		version, addr, base, time.Local, dataDir, st.Len())
+	if os.Getenv("LUNCH_LEGACY_API") != "" {
+		log.Printf("note: LUNCH_LEGACY_API is no longer supported and is ignored; clients use %s/v1", base)
+	}
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
@@ -146,8 +144,10 @@ func pair(dataDir string, args []string) error {
 	if err != nil {
 		return err
 	}
-	fmt.Printf("Pairing code: %s\nValid for %s, single use. Enter it on the device you are pairing.\n",
-		code, auth.CodeTTL)
+	fmt.Printf("Pairing code: %s\nValid for %s, single use.\n"+
+		"  Chrome extension: Options -> Phone access -> server URL + this code\n"+
+		"  Phone: open <server>%s/widget and enter it\n",
+		code, auth.CodeTTL, env("LUNCH_BASE_PATH", httpapi.DefaultBasePath))
 	return nil
 }
 

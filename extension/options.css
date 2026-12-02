@@ -45,3 +45,10 @@ input[type="url"] { width: 320px; }
 .advanced { margin: 12px 0 4px; font-size: 13px; }
 .advanced summary { cursor: pointer; color: var(--muted); margin-bottom: 10px; }
 .field + .field { margin-top: 10px; }
+
+.steps { margin: 0 0 14px; padding-left: 20px; font-size: 13px; line-height: 1.6; color: #d8d8e4; }
+input.code { width: 140px; letter-spacing: 0.25em; text-transform: uppercase; text-align: center; }
+input[type="text"] {
+  background: rgba(255, 255, 255, 0.06); color: var(--text); border: 1px solid rgba(255, 255, 255, 0.16);
+  border-radius: 8px; padding: 6px 8px; font: inherit; font-size: 13px;
+}

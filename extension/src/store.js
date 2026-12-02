@@ -9,7 +9,7 @@
 //   notified  {YYYY-MM-DD: {eligible, headsUp}}  which notifications fired
 //   autoSuppressed  YYYY-MM-DD the user said "not at office" (no auto that day)
 
-import { applyPatch, validatePatch, prune, isEmpty } from './merge.js';
+import { applyPatch, validatePatch, prune, isEmpty, mergeRemote, sameRecord } from './merge.js';
 import { DEFAULT_PROBE_URL, cleanProbeUrl } from './office.js';
 import { parseHHMM } from './auto.js';
 
@@ -21,10 +21,6 @@ export const DEFAULT_SETTINGS = Object.freeze({
   autoWindowEnd: '14:00',
   probeUrl: DEFAULT_PROBE_URL,
 });
-
-const sameRecord = (a, b) =>
-  !!a && !!b && a.clockIn === b.clockIn && a.clockOut === b.clockOut &&
-  a.source === b.source && !!a.leave === !!b.leave;
 
 export function createStore(area) {
   let chain = Promise.resolve();
@@ -118,6 +114,35 @@ export function createStore(area) {
     });
   }
 
+  /**
+   * Fold the server's days into local storage (sync pull). Dates in
+   * `skipDates` have local edits waiting to be pushed and are left alone.
+   * Resolves {changed: [dates updated locally], needPush: [dates where
+   * the merged result differs from the server copy]}.
+   */
+  function applyRemote(remoteDays, skipDates = [], now = new Date()) {
+    return serialized(async () => {
+      const days = await getDays();
+      const changed = [];
+      const needPush = [];
+      for (const [date, remote] of Object.entries(remoteDays || {})) {
+        if (skipDates.includes(date) || !/^\d{4}-\d{2}-\d{2}$/.test(date)) continue;
+        const merged = mergeRemote(days[date] || null, { ...remote, date });
+        if (!sameRecord(days[date], merged)) {
+          if (isEmpty(merged)) delete days[date];
+          else days[date] = merged;
+          changed.push(date);
+        }
+        if (!sameRecord(remote, merged)) needPush.push(date);
+      }
+      if (changed.length) {
+        prune(days, now);
+        await area.set({ days });
+      }
+      return { changed, needPush };
+    });
+  }
+
   async function getSuppressedDate() {
     const { autoSuppressed } = await area.get('autoSuppressed');
     return typeof autoSuppressed === 'string' ? autoSuppressed : '';
@@ -133,6 +158,6 @@ export function createStore(area) {
 
   return {
     getDays, getSettings, updateDay, deleteDay, setSettings, markNotified, clearAll,
-    getSuppressedDate, suppressAuto,
+    getSuppressedDate, suppressAuto, applyRemote,
   };
 }

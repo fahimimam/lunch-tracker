@@ -57,6 +57,32 @@
       <p id="office-status" class="feedback" role="status"></p>
     </section>
 
+    <section class="card" id="sync-card">
+      <h2>Phone access <span class="dim">(optional, your own server)</span></h2>
+
+      <div id="sync-off">
+        <p class="explain-p">Want to check your countdown from your phone? Run your own small Lunch Tracker server. The extension then keeps it in sync, and your phone opens a page on it. Nothing is shared with anyone else, and everything works without it.</p>
+        <ol class="steps">
+          <li>Fork the repository and deploy the server (one small binary). See <code>docs/SELF_HOSTING.md</code> in the repo.</li>
+          <li>On the server, run <code>lunch-tracker pair</code>. It prints a 6-character code, valid for 10 minutes.</li>
+          <li>Enter your server URL and that code here. Then open <code>&lt;server URL&gt;/widget</code> on your phone and pair it with another code.</li>
+        </ol>
+        <label class="field"><span>Server URL</span><input id="server-url" type="url" spellcheck="false" placeholder="https://example.com/api/lunch"></label>
+        <label class="field"><span>Pairing code</span><input id="pair-code" type="text" maxlength="6" spellcheck="false" autocomplete="off" placeholder="ABC123" class="code"></label>
+        <div class="row-actions"><button id="pair-btn" class="btn primary" type="button">Connect</button></div>
+      </div>
+
+      <div id="sync-on" hidden>
+        <p class="explain-p">Connected to <strong id="sync-url"></strong>. <span id="sync-when" class="dim"></span></p>
+        <p class="explain-p">Phone page: <a id="phone-link" target="_blank" rel="noopener"></a></p>
+        <div class="row-actions">
+          <button id="sync-now" class="btn ghost" type="button">Sync now</button>
+          <button id="unpair-btn" class="btn danger" type="button">Disconnect</button>
+        </div>
+      </div>
+      <p id="sync-feedback" class="feedback" role="status"></p>
+    </section>
+
     <section class="card">
       <h2>History <span class="dim">(this week and last)</span></h2>
       <table class="week">
@@ -76,7 +102,7 @@
       <ul class="explain">
         <li><strong>Where the clock-in comes from.</strong> Each day keeps one clock-in, tagged with its source. <span class="src" data-src="hrms">HRMS</span> (read from the HRMS page) beats <span class="src" data-src="manual">manual</span> (your button press) beats <span class="src" data-src="auto">auto</span>. A lower source never overwrites a higher one.</li>
         <li><strong>Read-only on HRMS.</strong> The extension only reads the <em>Checked In</em> time on HRMS pages. It never clicks, changes or submits anything there, and it doesn't affect your real attendance.</li>
-        <li><strong>Privacy.</strong> Everything stays in this browser (<code>chrome.storage.local</code>). Two weeks of history are kept. The only network request the extension makes is the optional office check: a bare request to HRMS that sends no cookies and no data, and reads nothing back.</li>
+        <li><strong>Privacy.</strong> Everything stays in this browser (<code>chrome.storage.local</code>). Two weeks of history are kept. The extension only makes network requests for features you turn on: the office check (a bare request to HRMS that sends no cookies or data) and, if you connect one, sync with <em>your own</em> server.</li>
         <li><strong>After midnight</strong> HRMS can still show yesterday's time. Times more than 15 minutes in the future are ignored for that reason.</li>
       </ul>
     </section>

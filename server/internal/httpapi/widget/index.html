@@ -1,0 +1,50 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#150826">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <meta name="apple-mobile-web-app-title" content="Lunch">
+  <title>Lunch Tracker</title>
+  <link rel="manifest" href="widget/manifest.webmanifest">
+  <link rel="icon" href="widget/icon-192.png">
+  <link rel="apple-touch-icon" href="widget/icon-192.png">
+  <link rel="stylesheet" href="widget/style.css">
+  <script src="widget/app.js" defer></script>
+</head>
+<body>
+  <main class="card">
+    <header class="hdr">
+      <span class="brand">Lunch Tracker</span>
+      <button id="unpair" class="link" type="button" hidden>Unpair</button>
+    </header>
+
+    <!-- Shown until this browser has a token -->
+    <section id="pair-view" hidden>
+      <h1>Pair this phone</h1>
+      <p class="meta">On your server run <code>lunch-tracker pair</code>, then type the 6-character code here. You only do this once.</p>
+      <form id="pair-form" autocomplete="off">
+        <input id="pair-code" inputmode="text" autocapitalize="characters" maxlength="6" placeholder="ABC123" required>
+        <button class="btn primary" type="submit">Pair</button>
+      </form>
+      <p id="pair-msg" class="feedback" role="status"></p>
+      <p class="meta dim">Tip: after pairing, use your browser's "Add to Home Screen" to open this like an app.</p>
+    </section>
+
+    <!-- Today -->
+    <section id="day-view" hidden>
+      <p class="status"><span id="headline">Loading…</span> <span id="pill" class="pill"></span></p>
+      <p id="countdown" class="countdown" hidden></p>
+      <p id="message" class="meta"></p>
+      <div id="rows" class="rows"></div>
+      <div id="actions" class="actions"></div>
+      <p id="feedback" class="feedback" role="status"></p>
+      <h2>This week</h2>
+      <table class="week"><tbody id="week"></tbody></table>
+      <p class="foot dim">Updated <span id="updated">—</span></p>
+    </section>
+  </main>
+</body>
+</html>

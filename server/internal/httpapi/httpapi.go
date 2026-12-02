@@ -1,37 +1,43 @@
 // Package httpapi wires the HTTP routes.
 //
-// All app routes live under Config.BasePath (default "/api/lunch") so a
+// All routes live under Config.BasePath (default "/api/lunch") so a
 // reverse proxy can forward a single path prefix on a domain that also
 // serves other sites:
 //
-//	{base}/v1/*        token-authenticated API (pairing, state, day records)
-//	{base}/healthz     public liveness probe (also served at /healthz)
-//	/api/lunch/{clockin,clockout,leave,state,widget}
-//	                   legacy unauthenticated API, only when Config.Legacy
-//	                   is set (fixed paths: old clients hardcode them)
+//	{base}/v1/pair       POST  public: one-time code -> bearer token
+//	{base}/v1/unpair     POST  revoke the calling token
+//	{base}/v1/state      GET   today's computed state
+//	{base}/v1/days       GET   stored day records
+//	{base}/v1/days/{d}   PUT / DELETE one day (merge rules in package state)
+//	{base}/widget        GET   phone page (installable web app); pairs itself
+//	{base}/healthz       GET   public liveness probe (also served at /healthz)
 package httpapi
 
 import (
-	_ "embed"
+	"embed"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"html/template"
+	"io/fs"
 	"log"
 	"net/http"
 	"strings"
 	"time"
 
-	"github.com/fahimimam/lunch-tracker/contract"
 	"github.com/fahimimam/lunch-tracker/server/internal/auth"
 	"github.com/fahimimam/lunch-tracker/server/internal/state"
 	"github.com/fahimimam/lunch-tracker/server/internal/store"
 )
 
-//go:embed widget.go.tmpl
-var widgetHTML string
+//go:embed widget
+var widgetFS embed.FS
 
 const maxBodyBytes = 16 << 10
+
+// widgetCSP locks the phone page down to its own origin: no inline
+// script, no third parties, no framing.
+const widgetCSP = "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; " +
+	"connect-src 'self'; manifest-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
 
 // Config is everything the handlers need. Now must return times in the
 // server's configured local timezone.
@@ -40,10 +46,8 @@ type Config struct {
 	Auth           *auth.Store
 	Now            func() time.Time
 	AllowedOrigins []string // CORS allow-list; "scheme://*.host" and "chrome-extension://*" wildcards
-	Legacy         bool     // serve /api/lunch/* (unauthenticated) and the legacy widget
-	LegacySecret   string   // X-Client-Secret value echoed into the legacy widget, if a proxy still demands it
 	Version        string
-	BasePath       string // URL prefix for app routes, e.g. "/api/lunch"; "" for root
+	BasePath       string // URL prefix for all routes, e.g. "/api/lunch"; "" for root
 }
 
 // DefaultBasePath matches the prefix existing deployments already proxy.
@@ -64,19 +68,16 @@ func CleanBasePath(p string) (string, error) {
 
 type server struct {
 	Config
-	tmpl *template.Template
+	assets fs.FS
 }
 
 // New returns the full handler (routes + CORS).
 func New(cfg Config) http.Handler {
-	s := &server{Config: cfg}
-	s.tmpl = template.Must(template.New("widget").Funcs(template.FuncMap{
-		"targetExitFor": func(r state.Record) string {
-			return state.TargetExit(r, s.Now().Location())
-		},
-		"formatHMSSimple": func(ms int64) string { return state.FormatHM(time.Duration(ms) * time.Millisecond) },
-		"formatWorkedHM":  func(ms int64) string { return state.FormatWorkedHM(time.Duration(ms) * time.Millisecond) },
-	}).Parse(widgetHTML))
+	assets, err := fs.Sub(widgetFS, "widget")
+	if err != nil {
+		panic(err) // embedded at build time; cannot fail at runtime
+	}
+	s := &server{Config: cfg, assets: assets}
 
 	mux := http.NewServeMux()
 	b := cfg.BasePath
@@ -87,18 +88,18 @@ func New(cfg Config) http.Handler {
 	mux.HandleFunc("GET /{$}", s.handleIndex)
 
 	mux.HandleFunc("POST "+b+"/v1/pair", s.handlePair)
+	mux.HandleFunc("POST "+b+"/v1/unpair", s.requireToken(s.handleUnpair))
 	mux.HandleFunc("GET "+b+"/v1/state", s.requireToken(s.handleState))
 	mux.HandleFunc("GET "+b+"/v1/days", s.requireToken(s.handleListDays))
 	mux.HandleFunc("PUT "+b+"/v1/days/{date}", s.requireToken(s.handlePutDay))
 	mux.HandleFunc("DELETE "+b+"/v1/days/{date}", s.requireToken(s.handleDeleteDay))
 
-	if cfg.Legacy {
-		mux.HandleFunc("POST /api/lunch/clockin", s.handleLegacyClockIn)
-		mux.HandleFunc("POST /api/lunch/clockout", s.handleLegacyClockOut)
-		mux.HandleFunc("POST /api/lunch/leave", s.handleLegacyLeave)
-		mux.HandleFunc("GET /api/lunch/state", s.handleState)
-		mux.HandleFunc("GET /api/lunch/widget", s.handleWidget)
-	}
+	mux.HandleFunc("GET "+b+"/widget", s.handleWidgetAsset)
+	mux.HandleFunc("GET "+b+"/widget/{$}", func(w http.ResponseWriter, r *http.Request) {
+		// Assets are referenced relative to ".../widget"; keep one canonical URL.
+		http.Redirect(w, r, b+"/widget", http.StatusMovedPermanently)
+	})
+	mux.HandleFunc("GET "+b+"/widget/{file}", s.handleWidgetAsset)
 	return s.withCORS(mux)
 }
 
@@ -124,15 +125,20 @@ func (s *server) withCORS(next http.Handler) http.Handler {
 	})
 }
 
+func bearer(r *http.Request) (string, bool) {
+	tok, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
+	return strings.TrimSpace(tok), ok
+}
+
 func (s *server) requireToken(next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		tok, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
+		tok, ok := bearer(r)
 		if !ok || s.Auth == nil {
 			w.Header().Set("WWW-Authenticate", `Bearer realm="lunch-tracker"`)
 			writeError(w, http.StatusUnauthorized, "missing bearer token")
 			return
 		}
-		if _, valid := s.Auth.Verify(strings.TrimSpace(tok)); !valid {
+		if _, valid := s.Auth.Verify(tok); !valid {
 			w.Header().Set("WWW-Authenticate", `Bearer realm="lunch-tracker", error="invalid_token"`)
 			writeError(w, http.StatusUnauthorized, "invalid or revoked token")
 			return
@@ -206,6 +212,19 @@ func (s *server) handlePair(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"token": token, "deviceId": dev.ID, "name": dev.Name})
 }
 
+// handleUnpair lets a device revoke its own token (extension "Disconnect",
+// phone "Unpair"). The owner can also revoke any device from the CLI.
+func (s *server) handleUnpair(w http.ResponseWriter, r *http.Request) {
+	tok, _ := bearer(r)
+	dev, err := s.Auth.RevokeToken(tok)
+	if err != nil {
+		writeError(w, http.StatusUnauthorized, "invalid or revoked token")
+		return
+	}
+	log.Printf("device %s (%q) unpaired itself", dev.ID, dev.Name)
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "deviceId": dev.ID})
+}
+
 func (s *server) handleState(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, state.Compute(s.Store.Snapshot(), s.Now()))
 }
@@ -264,68 +283,52 @@ func (s *server) applyPatch(w http.ResponseWriter, date string, p state.Patch) {
 }
 
 // ---------------------------------------------------------------------------
-// Legacy handlers (old userscript, old extension, legacy widget)
+// Phone page
 // ---------------------------------------------------------------------------
 
-func (s *server) handleLegacyClockIn(w http.ResponseWriter, r *http.Request) {
-	var body struct {
-		Date    string `json:"date"`
-		ClockIn string `json:"clockIn"`
-		Source  string `json:"source"`
+// handleWidgetAsset serves the embedded phone page. The HTML shell holds
+// no data: the page pairs itself and then calls the token-protected API.
+func (s *server) handleWidgetAsset(w http.ResponseWriter, r *http.Request) {
+	name := r.PathValue("file")
+	if name == "" {
+		name = "index.html"
 	}
-	if !decodeJSON(w, r, &body) {
+	if strings.ContainsAny(name, "/\\") || strings.HasPrefix(name, ".") {
+		http.NotFound(w, r)
 		return
 	}
-	if body.Source == "" {
-		body.Source = contract.SourceHRMS // the userscript reads HRMS
+	b, err := fs.ReadFile(s.assets, name)
+	if err != nil {
+		http.NotFound(w, r)
+		return
 	}
-	s.applyPatch(w, body.Date, state.Patch{ClockIn: &body.ClockIn, Source: body.Source})
+	h := w.Header()
+	h.Set("Content-Type", contentType(name))
+	h.Set("X-Content-Type-Options", "nosniff")
+	h.Set("Referrer-Policy", "no-referrer")
+	if name == "index.html" {
+		h.Set("Content-Security-Policy", widgetCSP)
+		h.Set("Cache-Control", "no-cache")
+	} else {
+		h.Set("Cache-Control", "public, max-age=3600")
+	}
+	_, _ = w.Write(b)
 }
 
-func (s *server) handleLegacyClockOut(w http.ResponseWriter, r *http.Request) {
-	var body struct {
-		Date     string `json:"date"`
-		ClockOut string `json:"clockOut"`
+func contentType(name string) string {
+	switch {
+	case strings.HasSuffix(name, ".html"):
+		return "text/html; charset=utf-8"
+	case strings.HasSuffix(name, ".js"):
+		return "text/javascript; charset=utf-8"
+	case strings.HasSuffix(name, ".css"):
+		return "text/css; charset=utf-8"
+	case strings.HasSuffix(name, ".webmanifest"):
+		return "application/manifest+json"
+	case strings.HasSuffix(name, ".png"):
+		return "image/png"
 	}
-	if !decodeJSON(w, r, &body) {
-		return
-	}
-	if strings.TrimSpace(body.ClockOut) == "" {
-		writeError(w, http.StatusBadRequest, "clockOut is required (h:mm:ss AM/PM)")
-		return
-	}
-	s.applyPatch(w, body.Date, state.Patch{ClockOut: &body.ClockOut})
-}
-
-func (s *server) handleLegacyLeave(w http.ResponseWriter, r *http.Request) {
-	var body struct {
-		Date  string `json:"date"`
-		Leave *bool  `json:"leave"` // absent means true (original API)
-	}
-	if !decodeJSON(w, r, &body) {
-		return
-	}
-	want := true
-	if body.Leave != nil {
-		want = *body.Leave
-	}
-	s.applyPatch(w, body.Date, state.Patch{Leave: &want})
-}
-
-func (s *server) handleWidget(w http.ResponseWriter, r *http.Request) {
-	now := s.Now()
-	data := struct {
-		GeneratedAt  string
-		State        state.State
-		Records      map[string]state.Record
-		LegacySecret string
-	}{now.Format(time.RFC3339), state.Compute(s.Store.Snapshot(), now), s.Store.Snapshot(), s.LegacySecret}
-
-	w.Header().Set("Content-Type", "text/html; charset=utf-8")
-	w.Header().Set("Cache-Control", "no-store")
-	if err := s.tmpl.Execute(w, data); err != nil {
-		log.Printf("widget template: %v", err)
-	}
+	return "application/octet-stream"
 }
 
 // ---------------------------------------------------------------------------
@@ -334,12 +337,8 @@ func (s *server) handleWidget(w http.ResponseWriter, r *http.Request) {
 
 func (s *server) handleIndex(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
-	widget := ""
-	if s.Legacy {
-		widget = `<li><a href="/api/lunch/widget">Widget</a></li>`
-	}
 	fmt.Fprintf(w, `<!doctype html><meta charset="utf-8"><title>Lunch Tracker</title>
-<h1>Lunch Tracker</h1><ul>%s<li><a href="/healthz">/healthz</a></li></ul>`, widget)
+<h1>Lunch Tracker</h1><ul><li><a href="%s/widget">Phone page</a></li><li><a href="/healthz">/healthz</a></li></ul>`, s.BasePath)
 }
 
 func (s *server) handleHealth(w http.ResponseWriter, r *http.Request) {

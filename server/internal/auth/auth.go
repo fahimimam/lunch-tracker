@@ -236,6 +236,23 @@ func (s *Store) Revoke(id string) error {
 	return ErrNotFound
 }
 
+// RevokeToken removes the device that owns token (self-unpair).
+func (s *Store) RevokeToken(token string) (Device, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if err := s.reloadLocked(true); err != nil {
+		return Device{}, err
+	}
+	h := []byte(hash(token))
+	for i, d := range s.data.Devices {
+		if subtle.ConstantTimeCompare(h, []byte(d.TokenHash)) == 1 {
+			s.data.Devices = append(s.data.Devices[:i], s.data.Devices[i+1:]...)
+			return d, s.saveLocked()
+		}
+	}
+	return Device{}, ErrNotFound
+}
+
 func hash(s string) string {
 	sum := sha256.Sum256([]byte(s))
 	return hex.EncodeToString(sum[:])

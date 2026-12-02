@@ -1,7 +1,7 @@
 // End-to-end check of the extension in a real Chromium, driven over CDP
 // with Node's built-in WebSocket (no dependencies).
-import { spawn } from 'node:child_process';
-import { mkdtempSync, writeFileSync } from 'node:fs';
+import { spawn, execFileSync } from 'node:child_process';
+import { mkdtempSync, mkdirSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -198,6 +198,66 @@ try {
     const opts2 = await openPage(`chrome-extension://${extId}/options.html`, 900, 1500);
     await sleep(500);
     await shot(opts2.sessionId, 'options-auto.png');
+  }
+
+  // ---- Sync with a real self-hosted server + the phone page --------------
+  if (process.env.LT_BIN && !weekend) {
+    const SERVER = 'http://127.0.0.1:5058/api/lunch';
+    const env = { ...process.env, LUNCH_ADDR: '127.0.0.1:5058', LUNCH_DATA_DIR: process.env.LT_DATA };
+    mkdirSync(process.env.LT_DATA, { recursive: true });
+    const server = spawn(process.env.LT_BIN, ['serve'], { env, stdio: 'ignore' });
+    const pairCode = () => /Pairing code: (\w{6})/.exec(execFileSync(process.env.LT_BIN, ['pair'], { env }).toString())[1];
+    try {
+      for (let i = 0; i < 40; i++) { try { await fetch('http://127.0.0.1:5058/healthz'); break; } catch { await sleep(100); } }
+
+      // Extension: pair and upload today's HRMS clock-in.
+      const paired = await msg({ type: 'pair-server', serverUrl: SERVER + '/', code: pairCode().toLowerCase() });
+      check('extension pairs with the self-hosted server', paired.ok && paired.sync.paired, paired.error || paired.sync.serverUrl);
+      const bad = await msg({ type: 'pair-server', serverUrl: 'https://not-granted.example/api/lunch', code: 'ABC234' });
+      check('pairing refuses a server Chrome has no permission for', !bad.ok && /permission/.test(bad.error), bad.error);
+
+      // Phone page in a mobile viewport: pair with its own code.
+      const phone = await openPage(`${SERVER}/widget`, 390, 844);
+      await evalIn(phone.sessionId, `document.getElementById('pair-code').value = ${JSON.stringify(pairCode())};
+        document.getElementById('pair-form').requestSubmit(); true`);
+      await sleep(1500);
+      const phoneView = await evalIn(phone.sessionId, `({
+        paired: !!localStorage.getItem('lunchTracker.token'),
+        head: document.getElementById('headline').textContent,
+        rows: document.getElementById('rows').textContent })`);
+      st = await msg({ type: 'get-state' });
+      check('phone pairs and shows the laptop\'s HRMS clock-in', phoneView.paired && phoneView.rows.includes(st.state.clockIn),
+        `${phoneView.head} | ${phoneView.rows}`);
+      await shot(phone.sessionId, 'phone.png');
+
+      // Clock out on the phone (two taps: not eligible yet) → laptop picks it up.
+      const tapClockOut = `[...document.querySelectorAll('#actions button')].find(b => /Clock out|confirm/.test(b.textContent)).click(); true`;
+      await evalIn(phone.sessionId, tapClockOut); await sleep(300);
+      await evalIn(phone.sessionId, tapClockOut); await sleep(1500);
+      const sn = await msg({ type: 'sync-now' });
+      st = await msg({ type: 'get-state' });
+      check('clock-out made on the phone reaches the extension', st.state.status === 'ClockedOut', `${st.state.status} ${sn.sync.lastError || ''}`);
+      await shot(phone.sessionId, 'phone-clockedout.png');
+
+      // Undo on the laptop → phone sees it.
+      await msg({ type: 'clear-clock-out' });
+      await sleep(1200);
+      await cdp('Page.reload', {}, phone.sessionId); await sleep(1500);
+      const head2 = await evalIn(phone.sessionId, "document.getElementById('headline').textContent");
+      check('undo on the laptop reaches the phone', head2 === 'Counting down', head2);
+
+      // Phone page security headers.
+      const res = await fetch(`${SERVER}/widget`);
+      check('phone page sends a strict CSP', /script-src 'self'/.test(res.headers.get('content-security-policy') || ''));
+
+      // Disconnect the extension: its token is revoked server-side.
+      const before = execFileSync(process.env.LT_BIN, ['devices'], { env }).toString().trim().split('\n').length;
+      const un = await msg({ type: 'unpair-server' });
+      const after = execFileSync(process.env.LT_BIN, ['devices'], { env }).toString().trim().split('\n').length;
+      check('disconnect revokes the extension\'s token on the server', !un.sync.paired && after === before - 1, `${before - 1} → ${after - 1} devices`);
+    } finally {
+      server.kill();
+    }
   }
 } catch (e) {
   check('harness', false, e.stack || String(e));

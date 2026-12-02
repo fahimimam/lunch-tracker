@@ -160,6 +160,87 @@ $('clear-all').addEventListener('click', async () => {
   feedback('history-feedback', 'All data deleted.');
 });
 
+// ---- Phone access (sync) ---------------------------------------------------
+
+function ago(ms) {
+  if (!ms) return 'never';
+  const m = Math.round((Date.now() - ms) / 60000);
+  return m < 1 ? 'just now' : m < 60 ? `${m} min ago` : `${Math.round(m / 60)} h ago`;
+}
+
+function showSync(st) {
+  $('sync-off').hidden = st.paired;
+  $('sync-on').hidden = !st.paired;
+  if (st.paired) {
+    $('sync-url').textContent = st.serverUrl;
+    $('sync-when').textContent = `Last synced ${ago(Math.max(st.lastPullAt || 0, st.lastPushAt || 0))}` +
+      (st.queued ? ` · ${st.queued} change(s) waiting to upload` : '');
+    $('phone-link').href = `${st.serverUrl}/widget`;
+    $('phone-link').textContent = `${st.serverUrl}/widget`;
+  }
+  if (st.lastError) feedback('sync-feedback', st.lastError, 'err');
+}
+
+async function loadSync() {
+  const { sync } = await send('sync-status');
+  showSync(sync);
+}
+
+$('pair-btn').addEventListener('click', async () => {
+  const raw = $('server-url').value.trim();
+  const code = $('pair-code').value.trim();
+  let origin;
+  try {
+    origin = new URL(raw).origin;
+  } catch {
+    feedback('sync-feedback', 'Enter the server URL, e.g. https://example.com/api/lunch', 'err');
+    return;
+  }
+  if (!/^[A-Za-z0-9]{6}$/.test(code)) {
+    feedback('sync-feedback', 'The pairing code has 6 letters/digits (run `lunch-tracker pair` on the server).', 'err');
+    return;
+  }
+  // Must run directly in the click handler: Chrome only shows the
+  // permission prompt in response to a user gesture.
+  const granted = await chrome.permissions.request({ origins: [`${origin}/*`] }).catch(() => false);
+  if (!granted) {
+    feedback('sync-feedback', `Chrome needs permission to talk to ${origin}.`, 'err');
+    return;
+  }
+  $('pair-btn').disabled = true;
+  feedback('sync-feedback', 'Connecting…', '');
+  try {
+    const { sync } = await send('pair-server', { serverUrl: raw, code, name: 'Chrome' });
+    $('pair-code').value = '';
+    showSync(sync);
+    feedback('sync-feedback', 'Connected. Your days are uploaded and will stay in sync.');
+  } catch (e) {
+    feedback('sync-feedback', e.message, 'err');
+  } finally {
+    $('pair-btn').disabled = false;
+  }
+});
+
+$('sync-now').addEventListener('click', async () => {
+  $('sync-now').disabled = true;
+  try {
+    const { sync } = await send('sync-now');
+    showSync(sync);
+    if (!sync.lastError) feedback('sync-feedback', 'Synced.');
+  } catch (e) {
+    feedback('sync-feedback', e.message, 'err');
+  } finally {
+    $('sync-now').disabled = false;
+  }
+});
+
+$('unpair-btn').addEventListener('click', async () => {
+  if (!confirm('Disconnect from your server? Your data stays in this browser; the server keeps its copy.')) return;
+  const { sync } = await send('unpair-server');
+  showSync(sync);
+  feedback('sync-feedback', 'Disconnected.');
+});
+
 // Keep the page current while it is open (HRMS reading, popup actions).
 chrome.storage.onChanged.addListener((changes, area) => {
   if (area === 'local' && changes.days) loadHistory();
@@ -168,3 +249,4 @@ chrome.storage.onChanged.addListener((changes, area) => {
 $('version').textContent = chrome.runtime.getManifest().version;
 loadSettings();
 loadHistory();
+loadSync();

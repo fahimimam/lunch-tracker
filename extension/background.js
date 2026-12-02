@@ -18,8 +18,13 @@ import { normalizeCheckedIn } from './src/hrms-parse.js';
 import { MergeError } from './src/merge.js';
 import { probe } from './src/office.js';
 import { autoDecision } from './src/auto.js';
+import { createSync, cleanServerUrl, originPattern } from './src/sync.js';
 
 const store = createStore(chrome.storage.local);
+const sync = createSync({ area: chrome.storage.local, store });
+
+const PULL_EVERY_MS = 5 * 60_000;      // background pull cadence
+const PULL_ON_OPEN_MS = 60_000;        // popup open pulls if older than this
 
 const HRMS_URL = 'https://pathaohr.live/people';
 
@@ -131,6 +136,7 @@ async function maybeAutoCheckIn(trigger, { force = false } = {}) {
   const res = await store.updateDay(state.date, { clockIn, source: 'auto' }, now, { ifAbsent: true });
   if (res.changed) {
     await refresh();
+    syncSoon([state.date]);
     chrome.notifications.create(`auto-${state.date}`, {
       type: 'basic',
       iconUrl: 'icons/icon-128.png',
@@ -159,11 +165,38 @@ function sourceLabel(src) {
 async function act(patch, date = ymd(new Date())) {
   const res = await store.updateDay(date, patch);
   const state = await refresh();
+  if (res.changed) syncSoon([date]);
   return { ...res, state };
+}
+
+// ---------------------------------------------------------------------------
+// Optional server sync (phone access). No-ops unless paired.
+// ---------------------------------------------------------------------------
+
+/** Push these dates now (fire and forget); repaint if the server changed anything. */
+function syncSoon(dates) {
+  sync.markDirty(dates)
+    .then(() => sync.flush())
+    .then(() => refresh())
+    .catch((e) => console.warn('[lunch-tracker] sync push failed', e));
+}
+
+/** Retry queued pushes and pull if the last pull is older than `maxAgeMs`. */
+async function syncTick(maxAgeMs = PULL_EVERY_MS) {
+  const st = await sync.status();
+  if (!st.paired || st.unpairedByServer) return st;
+  if (st.queued) await sync.flush();
+  if (!st.lastPullAt || Date.now() - st.lastPullAt > maxAgeMs) {
+    const r = await sync.pull();
+    if (r.needPush && r.needPush.length) await sync.flush();
+    if (r.changed && r.changed.length) await refresh();
+  }
+  return sync.status();
 }
 
 const popupActions = {
   async 'get-state'() {
+    syncTick(PULL_ON_OPEN_MS).catch(() => {}); // fresh phone edits; popup re-renders on storage change
     const now = new Date();
     const days = await store.getDays();
     return { state: computeState(days, now), days, settings: await store.getSettings(), hrmsUrl: HRMS_URL };
@@ -174,8 +207,32 @@ const popupActions = {
   'set-leave': (msg) => act({ leave: !!msg.leave }),
   async 'delete-day'(msg) {
     if (typeof msg.date !== 'string') throw new Error('date required');
-    await store.deleteDay(msg.date);
+    if (await store.deleteDay(msg.date)) syncSoon([msg.date]);
     return { state: await refresh() };
+  },
+  'sync-status': async () => ({ sync: await sync.status() }),
+  async 'pair-server'(msg) {
+    const url = cleanServerUrl(msg.serverUrl);
+    if (!url) throw new Error('Server URL must look like https://example.com/api/lunch');
+    // The options page asks Chrome for this permission (needs a click); check it was granted.
+    if (!(await chrome.permissions.contains({ origins: [originPattern(url)] }))) {
+      throw new Error(`Chrome permission for ${new URL(url).origin} was not granted`);
+    }
+    await sync.pair(url, msg.code, msg.name || 'Chrome');
+    await refresh();
+    return { sync: await sync.status() };
+  },
+  async 'unpair-server'() {
+    const { serverUrl } = await sync.status();
+    await sync.unpair();
+    if (serverUrl) chrome.permissions.remove({ origins: [originPattern(serverUrl)] }).catch(() => {});
+    return { sync: await sync.status() };
+  },
+  async 'sync-now'() {
+    await sync.flush();
+    await syncTick(0);
+    await refresh();
+    return { sync: await sync.status() };
   },
   'get-settings': async () => ({ settings: await store.getSettings() }),
   async 'set-settings'(msg) {
@@ -193,7 +250,7 @@ const popupActions = {
   async 'not-at-office'() {
     const date = ymd(new Date());
     const days = await store.getDays();
-    if (days[date] && days[date].source === 'auto') await store.deleteDay(date);
+    if (days[date] && days[date].source === 'auto' && (await store.deleteDay(date))) syncSoon([date]);
     await store.suppressAuto(date);
     return { state: await refresh() };
   },
@@ -248,7 +305,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
 chrome.alarms.onAlarm.addListener((alarm) => {
   if (alarm.name === ALARM_ELIGIBLE) notify('eligible').finally(refresh);
   else if (alarm.name === ALARM_HEADS_UP) notify('headsUp');
-  else if (alarm.name === ALARM_TICK) refresh();
+  else if (alarm.name === ALARM_TICK) refresh().then(() => syncTick()).catch(() => {});
   else if (alarm.name === ALARM_OFFICE) maybeAutoCheckIn('alarm');
 });
 

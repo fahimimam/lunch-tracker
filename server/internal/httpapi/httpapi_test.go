@@ -10,7 +10,6 @@ import (
 	"time"
 
 	"github.com/fahimimam/lunch-tracker/server/internal/auth"
-	"github.com/fahimimam/lunch-tracker/server/internal/state"
 	"github.com/fahimimam/lunch-tracker/server/internal/store"
 )
 
@@ -25,7 +24,7 @@ type harness struct {
 	now   time.Time
 }
 
-func newHarness(t *testing.T, legacy bool) *harness {
+func newHarness(t *testing.T) *harness {
 	t.Helper()
 	dir := t.TempDir()
 	hs := &harness{t: t, now: fixedNow}
@@ -38,7 +37,7 @@ func newHarness(t *testing.T, legacy bool) *harness {
 		t.Fatal(err)
 	}
 	hs.h = New(Config{
-		Store: hs.store, Auth: hs.auth, Now: clock, Legacy: legacy,
+		Store: hs.store, Auth: hs.auth, Now: clock,
 		AllowedOrigins: []string{"chrome-extension://*", "http://localhost"},
 		Version:        "test",
 		BasePath:       DefaultBasePath,
@@ -76,7 +75,7 @@ func (hs *harness) pair() string {
 }
 
 func TestV1RequiresToken(t *testing.T) {
-	hs := newHarness(t, false)
+	hs := newHarness(t)
 	for _, c := range []struct{ method, path, body string }{
 		{"GET", "/api/lunch/v1/state", ""},
 		{"GET", "/api/lunch/v1/days", ""},
@@ -98,7 +97,7 @@ func TestV1RequiresToken(t *testing.T) {
 }
 
 func TestPairWithWrongCode(t *testing.T) {
-	hs := newHarness(t, false)
+	hs := newHarness(t)
 	_, _ = hs.auth.NewPairingCode()
 	if rr, _ := hs.do("POST", "/api/lunch/v1/pair", "", `{"code":"ZZZZZZ"}`); rr.Code != http.StatusUnauthorized {
 		t.Fatalf("wrong code: %d", rr.Code)
@@ -106,7 +105,7 @@ func TestPairWithWrongCode(t *testing.T) {
 }
 
 func TestV1EndToEnd(t *testing.T) {
-	hs := newHarness(t, false)
+	hs := newHarness(t)
 	tok := hs.pair()
 
 	// auto clock-in, then HRMS replaces it, then a stale auto is ignored.
@@ -151,7 +150,7 @@ func TestV1EndToEnd(t *testing.T) {
 }
 
 func TestV1Validation(t *testing.T) {
-	hs := newHarness(t, false)
+	hs := newHarness(t)
 	tok := hs.pair()
 	for _, c := range []struct{ path, body string }{
 		{"/api/lunch/v1/days/2026-08-12", `{"clockIn":"1:15:08 PM","source":"hrms"}`}, // stale future
@@ -171,108 +170,8 @@ func TestV1Validation(t *testing.T) {
 	}
 }
 
-func TestLegacyRoutesOffByDefault(t *testing.T) {
-	hs := newHarness(t, false)
-	for _, p := range []string{"/api/lunch/state", "/api/lunch/widget"} {
-		if rr, _ := hs.do("GET", p, "", ""); rr.Code != http.StatusNotFound {
-			t.Errorf("GET %s with legacy off: %d", p, rr.Code)
-		}
-	}
-	if rr, _ := hs.do("POST", "/api/lunch/clockin", "", `{"date":"2026-08-12","clockIn":"9:00:00 AM"}`); rr.Code == 200 {
-		t.Error("legacy clockin must be disabled by default")
-	}
-}
-
-func TestLegacyFlow(t *testing.T) {
-	hs := newHarness(t, true)
-
-	// Future clock-in (stale HRMS text) rejected; within slack accepted.
-	if rr, _ := hs.do("POST", "/api/lunch/clockin", "", `{"date":"2026-08-12","clockIn":"5:00:00 PM"}`); rr.Code != 400 {
-		t.Errorf("future clock-in: %d", rr.Code)
-	}
-	if rr, _ := hs.do("POST", "/api/lunch/clockin", "", `{"date":"2026-08-12","clockIn":"11:05:00 AM"}`); rr.Code != 200 {
-		t.Errorf("within slack: %d %s", rr.Code, rr.Body)
-	}
-	if r, _ := hs.store.Get("2026-08-12"); r.Source != "hrms" {
-		t.Errorf("legacy clockin should default to source hrms, got %q", r.Source)
-	}
-	// The widget's manual button cannot override HRMS.
-	_, out := hs.do("POST", "/api/lunch/clockin", "", `{"date":"2026-08-12","clockIn":"9:00:00 AM","source":"manual"}`)
-	if out["applied"] != false {
-		t.Errorf("manual over hrms: %v", out)
-	}
-
-	// Leave then clear: must not resurrect a midnight clock-in.
-	_, _ = hs.do("POST", "/api/lunch/leave", "", `{"date":"2026-08-12"}`)
-	if r, _ := hs.store.Get("2026-08-12"); !r.Leave || r.ClockIn != "11:05:00 AM" {
-		t.Errorf("leave must merge, got %+v", r)
-	}
-	_, _ = hs.do("POST", "/api/lunch/leave", "", `{"date":"2026-08-12","leave":false}`)
-	_, out = hs.do("GET", "/api/lunch/state", "", "")
-	if out["status"] != "ClockedIn" {
-		t.Errorf("after clearing leave want ClockedIn, got %v", out["status"])
-	}
-
-	// Clock-out merges and requires a time.
-	if rr, _ := hs.do("POST", "/api/lunch/clockout", "", `{"date":"2026-08-12"}`); rr.Code != 400 {
-		t.Errorf("clockout without time: %d", rr.Code)
-	}
-	hs.now = time.Date(2026, 8, 12, 18, 0, 0, 0, time.UTC)
-	if rr, _ := hs.do("POST", "/api/lunch/clockout", "", `{"date":"2026-08-12","clockOut":"6:00:00 PM"}`); rr.Code != 200 {
-		t.Errorf("clockout: %d %s", rr.Code, rr.Body)
-	}
-	if r, _ := hs.store.Get("2026-08-12"); r.ClockIn != "11:05:00 AM" || r.ClockOut != "6:00:00 PM" {
-		t.Errorf("clockout must keep clock-in: %+v", r)
-	}
-	if rr, _ := hs.do("POST", "/api/lunch/clockout", "", `{"date":"2026-08-11","clockOut":"6:00:00 PM"}`); rr.Code != 400 {
-		t.Errorf("clockout without clock-in: %d", rr.Code)
-	}
-}
-
-// Regression: the template passed int64 WorkedMS to helpers typed as
-// time.Duration, so the ClockedOut variant failed to render.
-func TestWidgetRendersEveryVariant(t *testing.T) {
-	cases := []struct {
-		name string
-		rec  *state.Record
-		now  time.Time
-		want string
-	}{
-		{"not clocked in", nil, fixedNow, "NotClockedIn"},
-		{"clocked in", &state.Record{ClockIn: "9:00:00 AM", Source: "hrms"}, fixedNow, "ClockedIn"},
-		{"eligible", &state.Record{ClockIn: "9:00:00 AM", Source: "hrms"}, fixedNow.Add(6 * time.Hour), "Eligible"},
-		{"clocked out", &state.Record{ClockIn: "9:00:00 AM", ClockOut: "4:30:00 PM", Source: "hrms"}, fixedNow.Add(7 * time.Hour), "7 hours, 30 mins"},
-		{"leave", &state.Record{Leave: true}, fixedNow, "OnLeave"},
-		{"weekend", nil, time.Date(2026, 8, 14, 11, 0, 0, 0, time.UTC), "Weekend"},
-	}
-	for _, c := range cases {
-		t.Run(c.name, func(t *testing.T) {
-			hs := newHarness(t, true)
-			hs.now = c.now
-			if c.rec != nil {
-				rec := *c.rec
-				if _, _, err := hs.store.Update(c.now.Format(state.DateLayout), func(state.Record) (state.Record, bool, error) {
-					return rec, true, nil
-				}); err != nil {
-					t.Fatal(err)
-				}
-			}
-			req := httptest.NewRequest("GET", "/api/lunch/widget", nil)
-			rr := httptest.NewRecorder()
-			hs.h.ServeHTTP(rr, req)
-			body := rr.Body.String()
-			if rr.Code != 200 || !strings.Contains(body, "</html>") || !strings.Contains(body, c.want) {
-				t.Fatalf("code=%d, contains %q=%v, complete=%v", rr.Code, c.want, strings.Contains(body, c.want), strings.Contains(body, "</html>"))
-			}
-			if !strings.Contains(body, `var CLIENT_SECRET = "";`) {
-				t.Error("widget must not embed a secret unless configured")
-			}
-		})
-	}
-}
-
 func TestCORS(t *testing.T) {
-	hs := newHarness(t, false)
+	hs := newHarness(t)
 	req := httptest.NewRequest("OPTIONS", "/api/lunch/v1/state", nil)
 	req.Header.Set("Origin", "chrome-extension://abcdefghijklmnop")
 	rr := httptest.NewRecorder()
@@ -319,7 +218,7 @@ func TestMatchOrigin(t *testing.T) {
 }
 
 func TestHealthz(t *testing.T) {
-	hs := newHarness(t, false)
+	hs := newHarness(t)
 	rr, out := hs.do("GET", "/healthz", "", "")
 	if rr.Code != 200 || out["ok"] != true || out["version"] != "test" {
 		t.Errorf("healthz: %d %v", rr.Code, out)
@@ -339,7 +238,7 @@ func TestBasePath(t *testing.T) {
 	}
 
 	// Root-mounted deployment: v1 lives at /v1, nothing under /api/lunch.
-	hs := newHarness(t, false)
+	hs := newHarness(t)
 	hs.h = New(Config{Store: hs.store, Auth: hs.auth, Now: func() time.Time { return hs.now }})
 	if rr, _ := hs.do("GET", "/v1/state", "", ""); rr.Code != http.StatusUnauthorized {
 		t.Errorf("root-mounted /v1/state: %d", rr.Code)
@@ -349,8 +248,115 @@ func TestBasePath(t *testing.T) {
 	}
 
 	// Default prefix also exposes healthz under it (for proxies that only forward the prefix).
-	hs = newHarness(t, false)
+	hs = newHarness(t)
 	if rr, _ := hs.do("GET", "/api/lunch/healthz", "", ""); rr.Code != 200 {
 		t.Errorf("/api/lunch/healthz: %d", rr.Code)
+	}
+}
+
+func TestLegacyRoutesAreGone(t *testing.T) {
+	hs := newHarness(t)
+	for _, c := range []struct{ method, path, body string }{
+		{"POST", "/api/lunch/clockin", `{"date":"2026-08-12","clockIn":"9:00:00 AM"}`},
+		{"POST", "/api/lunch/clockout", `{"date":"2026-08-12","clockOut":"5:00:00 PM"}`},
+		{"POST", "/api/lunch/leave", `{"date":"2026-08-12"}`},
+		{"GET", "/api/lunch/state", ""},
+	} {
+		if rr, _ := hs.do(c.method, c.path, "", c.body); rr.Code < 400 {
+			t.Errorf("%s %s still answers %d", c.method, c.path, rr.Code)
+		}
+	}
+	if hs.store.Len() != 0 {
+		t.Error("an unauthenticated write reached the store")
+	}
+}
+
+// Regressions that used to be covered through the legacy routes.
+func TestLeaveAndClockOutMerge(t *testing.T) {
+	hs := newHarness(t)
+	tok := hs.pair()
+	put := func(body string) map[string]any {
+		_, out := hs.do("PUT", "/api/lunch/v1/days/2026-08-12", tok, body)
+		return out
+	}
+	put(`{"clockIn":"9:05:00 AM","source":"hrms"}`)
+	put(`{"leave":true}`)
+	if r, _ := hs.store.Get("2026-08-12"); !r.Leave || r.ClockIn != "9:05:00 AM" {
+		t.Errorf("leave must merge with the clock-in, got %+v", r)
+	}
+	put(`{"leave":false}`)
+	_, st := hs.do("GET", "/api/lunch/v1/state", tok, "")
+	if st["status"] != "ClockedIn" {
+		t.Errorf("clearing leave must restore the clock-in, got %v", st["status"])
+	}
+	hs.now = time.Date(2026, 8, 12, 18, 0, 0, 0, time.UTC)
+	put(`{"clockOut":"6:00:00 PM"}`)
+	put(`{"clockIn":"9:05:00 AM","source":"hrms"}`) // HRMS re-read must not wipe the clock-out
+	if r, _ := hs.store.Get("2026-08-12"); r.ClockOut != "6:00:00 PM" {
+		t.Errorf("clock-out lost: %+v", r)
+	}
+	// Leave-only day, then cleared: no phantom midnight clock-in.
+	put2 := func(body string) { hs.do("PUT", "/api/lunch/v1/days/2026-08-11", tok, body) }
+	put2(`{"leave":true}`)
+	put2(`{"leave":false}`)
+	if _, ok := hs.store.Get("2026-08-11"); ok {
+		t.Error("cleared leave-only day should be deleted")
+	}
+}
+
+func TestUnpairRevokesOwnToken(t *testing.T) {
+	hs := newHarness(t)
+	tok := hs.pair()
+	other := hs.pair()
+	if rr, _ := hs.do("POST", "/api/lunch/v1/unpair", tok, ""); rr.Code != 200 {
+		t.Fatalf("unpair: %d", rr.Code)
+	}
+	if rr, _ := hs.do("GET", "/api/lunch/v1/state", tok, ""); rr.Code != http.StatusUnauthorized {
+		t.Errorf("unpaired token still works: %d", rr.Code)
+	}
+	if rr, _ := hs.do("GET", "/api/lunch/v1/state", other, ""); rr.Code != 200 {
+		t.Errorf("other device must stay paired: %d", rr.Code)
+	}
+	if rr, _ := hs.do("POST", "/api/lunch/v1/unpair", "", ""); rr.Code != http.StatusUnauthorized {
+		t.Errorf("unpair without token: %d", rr.Code)
+	}
+}
+
+func TestPhonePage(t *testing.T) {
+	hs := newHarness(t)
+	get := func(path string) *httptest.ResponseRecorder {
+		rr := httptest.NewRecorder()
+		hs.h.ServeHTTP(rr, httptest.NewRequest("GET", path, nil))
+		return rr
+	}
+	rr := get("/api/lunch/widget")
+	if rr.Code != 200 || !strings.HasPrefix(rr.Header().Get("Content-Type"), "text/html") {
+		t.Fatalf("widget: %d %s", rr.Code, rr.Header().Get("Content-Type"))
+	}
+	csp := rr.Header().Get("Content-Security-Policy")
+	if !strings.Contains(csp, "script-src 'self'") || !strings.Contains(csp, "frame-ancestors 'none'") {
+		t.Errorf("weak CSP: %q", csp)
+	}
+	if strings.Contains(rr.Body.String(), "<script>") || strings.Contains(rr.Body.String(), "onclick") {
+		t.Error("inline script in the phone page would be blocked by its CSP")
+	}
+	for path, ct := range map[string]string{
+		"/api/lunch/widget/app.js":               "text/javascript",
+		"/api/lunch/widget/style.css":            "text/css",
+		"/api/lunch/widget/manifest.webmanifest": "application/manifest+json",
+		"/api/lunch/widget/icon-192.png":         "image/png",
+		"/api/lunch/widget/icon-512.png":         "image/png",
+	} {
+		if rr := get(path); rr.Code != 200 || !strings.HasPrefix(rr.Header().Get("Content-Type"), ct) {
+			t.Errorf("%s: %d %s", path, rr.Code, rr.Header().Get("Content-Type"))
+		}
+	}
+	for _, bad := range []string{"/api/lunch/widget/nope.js", "/api/lunch/widget/..%2fhttpapi.go", "/api/lunch/widget/.hidden"} {
+		if rr := get(bad); rr.Code != 404 {
+			t.Errorf("%s: %d, want 404", bad, rr.Code)
+		}
+	}
+	if rr := get("/api/lunch/widget/"); rr.Code != http.StatusMovedPermanently || rr.Header().Get("Location") != "/api/lunch/widget" {
+		t.Errorf("trailing slash: %d -> %q", rr.Code, rr.Header().Get("Location"))
 	}
 }

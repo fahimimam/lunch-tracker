@@ -93,3 +93,33 @@ export function prune(records, now, weeks = 2) {
   }
   return records;
 }
+
+export function sameRecord(a, b) {
+  if (!a || !b) return !a && !b;
+  return (a.clockIn || '') === (b.clockIn || '') && (a.clockOut || '') === (b.clockOut || '') &&
+    (a.source || '') === (b.source || '') && !!a.leave === !!b.leave;
+}
+
+/**
+ * Combine the local and the server copy of one day (either may be null).
+ * The newer edit (savedAt) wins for clock-out and leave; the clock-in
+ * always follows source priority, so an HRMS time is never lost to a
+ * stale manual or auto edit made on another device.
+ */
+export function mergeRemote(local, remote) {
+  if (!local) return remote ? { ...remote } : null;
+  if (!remote) return { ...local };
+  const out = { ...((remote.savedAt || 0) > (local.savedAt || 0) ? remote : local) };
+  const lr = local.clockIn ? rank(local.source) : -1;
+  const rr = remote.clockIn ? rank(remote.source) : -1;
+  if (rr > lr) Object.assign(out, { clockIn: remote.clockIn, source: remote.source });
+  else if (lr > rr) Object.assign(out, { clockIn: local.clockIn, source: local.source });
+  return out;
+}
+
+/** The PUT body that makes the server's copy of a day match `rec`. */
+export function recordToPatch(rec) {
+  const p = { clockOut: rec.clockOut || '', leave: !!rec.leave };
+  if (rec.clockIn) Object.assign(p, { clockIn: rec.clockIn, source: rec.source || 'hrms' });
+  return p;
+}
