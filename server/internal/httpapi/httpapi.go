@@ -1,11 +1,14 @@
 // Package httpapi wires the HTTP routes.
 //
-// /api/v1/*   token-authenticated API (pairing, state, day records)
-// /api/lunch/* legacy unauthenticated API + widget, only when
+// All app routes live under Config.BasePath (default "/api/lunch") so a
+// reverse proxy can forward a single path prefix on a domain that also
+// serves other sites:
 //
-//	Config.Legacy is set (kept while old clients migrate)
-//
-// /healthz    public liveness probe
+//	{base}/v1/*        token-authenticated API (pairing, state, day records)
+//	{base}/healthz     public liveness probe (also served at /healthz)
+//	/api/lunch/{clockin,clockout,leave,state,widget}
+//	                   legacy unauthenticated API, only when Config.Legacy
+//	                   is set (fixed paths: old clients hardcode them)
 package httpapi
 
 import (
@@ -40,6 +43,23 @@ type Config struct {
 	Legacy         bool     // serve /api/lunch/* (unauthenticated) and the legacy widget
 	LegacySecret   string   // X-Client-Secret value echoed into the legacy widget, if a proxy still demands it
 	Version        string
+	BasePath       string // URL prefix for app routes, e.g. "/api/lunch"; "" for root
+}
+
+// DefaultBasePath matches the prefix existing deployments already proxy.
+const DefaultBasePath = "/api/lunch"
+
+// CleanBasePath normalises a configured prefix: leading slash, no
+// trailing slash, "" or "/" meaning root.
+func CleanBasePath(p string) (string, error) {
+	p = strings.TrimSpace(p)
+	if p == "" || p == "/" {
+		return "", nil
+	}
+	if !strings.HasPrefix(p, "/") || strings.ContainsAny(p, " ?#{}") || strings.Contains(p, "//") {
+		return "", fmt.Errorf("invalid base path %q: want something like /api/lunch", p)
+	}
+	return strings.TrimSuffix(p, "/"), nil
 }
 
 type server struct {
@@ -59,14 +79,18 @@ func New(cfg Config) http.Handler {
 	}).Parse(widgetHTML))
 
 	mux := http.NewServeMux()
+	b := cfg.BasePath
 	mux.HandleFunc("GET /healthz", s.handleHealth)
+	if b != "" {
+		mux.HandleFunc("GET "+b+"/healthz", s.handleHealth)
+	}
 	mux.HandleFunc("GET /{$}", s.handleIndex)
 
-	mux.HandleFunc("POST /api/v1/pair", s.handlePair)
-	mux.HandleFunc("GET /api/v1/state", s.requireToken(s.handleState))
-	mux.HandleFunc("GET /api/v1/days", s.requireToken(s.handleListDays))
-	mux.HandleFunc("PUT /api/v1/days/{date}", s.requireToken(s.handlePutDay))
-	mux.HandleFunc("DELETE /api/v1/days/{date}", s.requireToken(s.handleDeleteDay))
+	mux.HandleFunc("POST "+b+"/v1/pair", s.handlePair)
+	mux.HandleFunc("GET "+b+"/v1/state", s.requireToken(s.handleState))
+	mux.HandleFunc("GET "+b+"/v1/days", s.requireToken(s.handleListDays))
+	mux.HandleFunc("PUT "+b+"/v1/days/{date}", s.requireToken(s.handlePutDay))
+	mux.HandleFunc("DELETE "+b+"/v1/days/{date}", s.requireToken(s.handleDeleteDay))
 
 	if cfg.Legacy {
 		mux.HandleFunc("POST /api/lunch/clockin", s.handleLegacyClockIn)

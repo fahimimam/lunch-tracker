@@ -41,6 +41,7 @@ func newHarness(t *testing.T, legacy bool) *harness {
 		Store: hs.store, Auth: hs.auth, Now: clock, Legacy: legacy,
 		AllowedOrigins: []string{"chrome-extension://*", "http://localhost"},
 		Version:        "test",
+		BasePath:       DefaultBasePath,
 	})
 	return hs
 }
@@ -67,7 +68,7 @@ func (hs *harness) pair() string {
 	if err != nil {
 		hs.t.Fatal(err)
 	}
-	rr, out := hs.do("POST", "/api/v1/pair", "", `{"code":"`+code+`","name":"test"}`)
+	rr, out := hs.do("POST", "/api/lunch/v1/pair", "", `{"code":"`+code+`","name":"test"}`)
 	if rr.Code != http.StatusOK {
 		hs.t.Fatalf("pair: %d %s", rr.Code, rr.Body)
 	}
@@ -77,10 +78,10 @@ func (hs *harness) pair() string {
 func TestV1RequiresToken(t *testing.T) {
 	hs := newHarness(t, false)
 	for _, c := range []struct{ method, path, body string }{
-		{"GET", "/api/v1/state", ""},
-		{"GET", "/api/v1/days", ""},
-		{"PUT", "/api/v1/days/2026-08-12", `{"leave":true}`},
-		{"DELETE", "/api/v1/days/2026-08-12", ""},
+		{"GET", "/api/lunch/v1/state", ""},
+		{"GET", "/api/lunch/v1/days", ""},
+		{"PUT", "/api/lunch/v1/days/2026-08-12", `{"leave":true}`},
+		{"DELETE", "/api/lunch/v1/days/2026-08-12", ""},
 	} {
 		rr, _ := hs.do(c.method, c.path, "", c.body)
 		if rr.Code != http.StatusUnauthorized || rr.Header().Get("WWW-Authenticate") == "" {
@@ -99,7 +100,7 @@ func TestV1RequiresToken(t *testing.T) {
 func TestPairWithWrongCode(t *testing.T) {
 	hs := newHarness(t, false)
 	_, _ = hs.auth.NewPairingCode()
-	if rr, _ := hs.do("POST", "/api/v1/pair", "", `{"code":"ZZZZZZ"}`); rr.Code != http.StatusUnauthorized {
+	if rr, _ := hs.do("POST", "/api/lunch/v1/pair", "", `{"code":"ZZZZZZ"}`); rr.Code != http.StatusUnauthorized {
 		t.Fatalf("wrong code: %d", rr.Code)
 	}
 }
@@ -109,42 +110,42 @@ func TestV1EndToEnd(t *testing.T) {
 	tok := hs.pair()
 
 	// auto clock-in, then HRMS replaces it, then a stale auto is ignored.
-	rr, out := hs.do("PUT", "/api/v1/days/2026-08-12", tok, `{"clockIn":"10:05:00 AM","source":"auto"}`)
+	rr, out := hs.do("PUT", "/api/lunch/v1/days/2026-08-12", tok, `{"clockIn":"10:05:00 AM","source":"auto"}`)
 	if rr.Code != 200 || out["applied"] != true {
 		t.Fatalf("auto: %d %v", rr.Code, out)
 	}
-	_, out = hs.do("PUT", "/api/v1/days/2026-08-12", tok, `{"clockIn":"9:31:02 AM","source":"hrms"}`)
+	_, out = hs.do("PUT", "/api/lunch/v1/days/2026-08-12", tok, `{"clockIn":"9:31:02 AM","source":"hrms"}`)
 	if out["applied"] != true {
 		t.Fatalf("hrms should override auto: %v", out)
 	}
-	_, out = hs.do("PUT", "/api/v1/days/2026-08-12", tok, `{"clockIn":"10:30:00 AM","source":"auto"}`)
+	_, out = hs.do("PUT", "/api/lunch/v1/days/2026-08-12", tok, `{"clockIn":"10:30:00 AM","source":"auto"}`)
 	if out["applied"] != false || out["reason"] == nil {
 		t.Fatalf("auto must not override hrms: %v", out)
 	}
 
-	rr, out = hs.do("GET", "/api/v1/state", tok, "")
+	rr, out = hs.do("GET", "/api/lunch/v1/state", tok, "")
 	if rr.Code != 200 || out["status"] != "ClockedIn" || out["clockIn"] != "9:31:02 AM" || out["source"] != "hrms" {
 		t.Fatalf("state: %d %v", rr.Code, out)
 	}
 
 	hs.now = time.Date(2026, 8, 12, 17, 0, 0, 0, time.UTC)
-	_, out = hs.do("GET", "/api/v1/state", tok, "")
+	_, out = hs.do("GET", "/api/lunch/v1/state", tok, "")
 	if out["status"] != "Eligible" {
 		t.Errorf("after 6h45m: %v", out["status"])
 	}
 
-	_, _ = hs.do("PUT", "/api/v1/days/2026-08-12", tok, `{"clockOut":"5:00:00 PM"}`)
-	_, out = hs.do("GET", "/api/v1/state", tok, "")
+	_, _ = hs.do("PUT", "/api/lunch/v1/days/2026-08-12", tok, `{"clockOut":"5:00:00 PM"}`)
+	_, out = hs.do("GET", "/api/lunch/v1/state", tok, "")
 	if out["status"] != "ClockedOut" || out["eligible"] != true {
 		t.Errorf("after clock-out: %v", out)
 	}
 
-	rr, out = hs.do("GET", "/api/v1/days", tok, "")
+	rr, out = hs.do("GET", "/api/lunch/v1/days", tok, "")
 	if days, _ := out["days"].(map[string]any); rr.Code != 200 || len(days) != 1 {
 		t.Errorf("days: %v", out)
 	}
 
-	if rr, _ := hs.do("DELETE", "/api/v1/days/2026-08-12", tok, ""); rr.Code != 200 || hs.store.Len() != 0 {
+	if rr, _ := hs.do("DELETE", "/api/lunch/v1/days/2026-08-12", tok, ""); rr.Code != 200 || hs.store.Len() != 0 {
 		t.Errorf("delete: %d, len=%d", rr.Code, hs.store.Len())
 	}
 }
@@ -153,13 +154,13 @@ func TestV1Validation(t *testing.T) {
 	hs := newHarness(t, false)
 	tok := hs.pair()
 	for _, c := range []struct{ path, body string }{
-		{"/api/v1/days/2026-08-12", `{"clockIn":"1:15:08 PM","source":"hrms"}`}, // stale future
-		{"/api/v1/days/2026-08-13", `{"leave":true}`},                           // future date
-		{"/api/v1/days/2026-08-12", `{"clockIn":"9:00:00 AM"}`},                 // no source
-		{"/api/v1/days/2026-08-12", `{"clockOut":"5:00:00 PM"}`},                // no clock-in yet
-		{"/api/v1/days/2026-08-12", `{"clockIn":"9:00:00 AM","source":"hrms","extra":1}`},
-		{"/api/v1/days/2026-08-12", `{}`},
-		{"/api/v1/days/bad", `{"leave":true}`},
+		{"/api/lunch/v1/days/2026-08-12", `{"clockIn":"1:15:08 PM","source":"hrms"}`}, // stale future
+		{"/api/lunch/v1/days/2026-08-13", `{"leave":true}`},                           // future date
+		{"/api/lunch/v1/days/2026-08-12", `{"clockIn":"9:00:00 AM"}`},                 // no source
+		{"/api/lunch/v1/days/2026-08-12", `{"clockOut":"5:00:00 PM"}`},                // no clock-in yet
+		{"/api/lunch/v1/days/2026-08-12", `{"clockIn":"9:00:00 AM","source":"hrms","extra":1}`},
+		{"/api/lunch/v1/days/2026-08-12", `{}`},
+		{"/api/lunch/v1/days/bad", `{"leave":true}`},
 	} {
 		if rr, _ := hs.do("PUT", c.path, tok, c.body); rr.Code != http.StatusBadRequest {
 			t.Errorf("PUT %s %s: %d %s", c.path, c.body, rr.Code, rr.Body)
@@ -272,7 +273,7 @@ func TestWidgetRendersEveryVariant(t *testing.T) {
 
 func TestCORS(t *testing.T) {
 	hs := newHarness(t, false)
-	req := httptest.NewRequest("OPTIONS", "/api/v1/state", nil)
+	req := httptest.NewRequest("OPTIONS", "/api/lunch/v1/state", nil)
 	req.Header.Set("Origin", "chrome-extension://abcdefghijklmnop")
 	rr := httptest.NewRecorder()
 	hs.h.ServeHTTP(rr, req)
@@ -322,5 +323,34 @@ func TestHealthz(t *testing.T) {
 	rr, out := hs.do("GET", "/healthz", "", "")
 	if rr.Code != 200 || out["ok"] != true || out["version"] != "test" {
 		t.Errorf("healthz: %d %v", rr.Code, out)
+	}
+}
+
+func TestBasePath(t *testing.T) {
+	for in, want := range map[string]string{"": "", "/": "", "/api/lunch": "/api/lunch", "/api/lunch/": "/api/lunch", "/x": "/x"} {
+		if got, err := CleanBasePath(in); err != nil || got != want {
+			t.Errorf("CleanBasePath(%q) = %q, %v; want %q", in, got, err, want)
+		}
+	}
+	for _, bad := range []string{"api", "/a b", "/a//b", "/a?x"} {
+		if _, err := CleanBasePath(bad); err == nil {
+			t.Errorf("CleanBasePath(%q) should fail", bad)
+		}
+	}
+
+	// Root-mounted deployment: v1 lives at /v1, nothing under /api/lunch.
+	hs := newHarness(t, false)
+	hs.h = New(Config{Store: hs.store, Auth: hs.auth, Now: func() time.Time { return hs.now }})
+	if rr, _ := hs.do("GET", "/v1/state", "", ""); rr.Code != http.StatusUnauthorized {
+		t.Errorf("root-mounted /v1/state: %d", rr.Code)
+	}
+	if rr, _ := hs.do("GET", "/api/lunch/v1/state", "", ""); rr.Code != http.StatusNotFound {
+		t.Errorf("root-mounted should not serve /api/lunch/v1: %d", rr.Code)
+	}
+
+	// Default prefix also exposes healthz under it (for proxies that only forward the prefix).
+	hs = newHarness(t, false)
+	if rr, _ := hs.do("GET", "/api/lunch/healthz", "", ""); rr.Code != 200 {
+		t.Errorf("/api/lunch/healthz: %d", rr.Code)
 	}
 }

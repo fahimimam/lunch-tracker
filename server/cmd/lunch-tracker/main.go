@@ -12,6 +12,7 @@
 //	LUNCH_ADDR              listen address           (default 127.0.0.1:5000)
 //	LUNCH_TZ                IANA timezone            (default from contract/policy.json)
 //	LUNCH_DATA_DIR          dir for data.json/auth.json (default .)
+//	LUNCH_BASE_PATH         URL prefix for app routes (default /api/lunch; "/" for root)
 //	LUNCH_ALLOWED_ORIGINS   comma-separated CORS allow-list
 //	                        (default chrome-extension://*,http://localhost,http://127.0.0.1)
 //	LUNCH_LEGACY_API        "1" to also serve the old unauthenticated /api/lunch/* routes
@@ -90,6 +91,10 @@ func serve(dataDir string) error {
 		return fmt.Errorf("open auth: %w", err)
 	}
 	legacy := os.Getenv("LUNCH_LEGACY_API") == "1"
+	base, err := httpapi.CleanBasePath(env("LUNCH_BASE_PATH", httpapi.DefaultBasePath))
+	if err != nil {
+		return err
+	}
 	handler := httpapi.New(httpapi.Config{
 		Store:          st,
 		Auth:           au,
@@ -98,6 +103,7 @@ func serve(dataDir string) error {
 		Legacy:         legacy,
 		LegacySecret:   os.Getenv("LUNCH_LEGACY_CLIENT_SECRET"),
 		Version:        version,
+		BasePath:       base,
 	})
 
 	addr := env("LUNCH_ADDR", defaultAddr)
@@ -109,8 +115,8 @@ func serve(dataDir string) error {
 		WriteTimeout:      15 * time.Second,
 		IdleTimeout:       60 * time.Second,
 	}
-	log.Printf("%s listening on %s (tz=%s, data=%s, records=%d, legacy=%v)",
-		version, addr, time.Local, dataDir, st.Len(), legacy)
+	log.Printf("%s listening on %s (base=%q, tz=%s, data=%s, records=%d, legacy=%v)",
+		version, addr, base, time.Local, dataDir, st.Len(), legacy)
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
