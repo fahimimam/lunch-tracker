@@ -1,7 +1,0 @@
-*
-!go.mod
-!contract/
-!extension/
-!server/
-extension/test/
-**/*_test.go

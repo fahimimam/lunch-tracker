@@ -1,0 +1,49 @@
+# /etc/systemd/system/lunch-tracker.service — Lunch Tracker server (installed by deploy/setup-vps.sh)
+[Unit]
+Description=Lunch Tracker server
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=lunch-tracker
+Group=lunch-tracker
+Environment=LUNCH_ADDR=127.0.0.1:5000
+Environment=LUNCH_DATA_DIR=/var/lib/lunch-tracker
+# Overrides (LUNCH_TZ, LUNCH_BASE_PATH, LUNCH_ALLOWED_ORIGINS) go in this file:
+EnvironmentFile=-/etc/lunch-tracker/env
+# Soft heap target: the Go GC works harder instead of growing past it (MemoryMax is the hard cap).
+Environment=GOMEMLIMIT=24MiB
+ExecStart=/opt/lunch-tracker/bin/lunch-tracker serve
+Restart=on-failure
+RestartSec=3
+StateDirectory=lunch-tracker
+StateDirectoryMode=0750
+UMask=0027
+Nice=10
+
+# Hardening: it writes only its state directory and holds no capabilities.
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+AmbientCapabilities=
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+RestrictSUIDSGID=yes
+RestrictNamespaces=yes
+RestrictRealtime=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+SystemCallArchitectures=native
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+MemoryMax=64M
+CPUQuota=25%
+
+[Install]
+WantedBy=multi-user.target

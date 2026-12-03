@@ -28,7 +28,8 @@ Every day keeps one clock-in tagged with its source, ranked **HRMS > manual > au
 | Path | What |
 |---|---|
 | `extension/` | The Chrome extension (Manifest V3, plain ES modules, no build step, no dependencies). `src/` holds the pure logic; `background.js`, the content script and the pages hold the Chrome glue. |
-| `server/` | The optional Go server (standard library only): state engine, JSON store, device pairing, API, phone page and guide page. `server/deploy/` has Docker, Caddy, systemd and nginx templates. |
+| `server/` | The optional Go server (standard library only): state engine, JSON store, device pairing, API, phone page and guide page. |
+| `deploy/` | Kit for running the server on a small VPS: `deploy.sh` (build + ship from your laptop), `setup-vps.sh` (one-time), a hardened systemd unit, and nginx + Let's Encrypt for a subdomain or a path on an existing site. |
 | `contract/` | Rules shared by both: `policy.json` (threshold, off days, timezone) and `states.json` (status and source names), plus `fixtures/compute.json`. The Go server and the extension are tested against the same cases, so they agree. |
 | `scripts/e2e/` | End-to-end test: the extension in Chromium against a fake HRMS page, synced with the real server, plus the phone page. |
 | `docs/` | Install, self-hosting and privacy guides. |
