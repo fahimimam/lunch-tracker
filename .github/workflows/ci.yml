@@ -1,9 +1,12 @@
 name: CI
 
+# main, develop and the feature branch are kept identical, so pushes are
+# checked once (on main). Run it by hand on any branch from the Actions tab.
 on:
   push:
-    branches: [main, develop, "feat/**"]
+    branches: [main]
   pull_request:
+  workflow_dispatch:
 
 permissions:
   contents: read
