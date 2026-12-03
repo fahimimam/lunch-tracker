@@ -1,0 +1,114 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Lunch Tracker: settings</title>
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <link rel="stylesheet" href="ui.css">
+  <link rel="stylesheet" href="options.css">
+</head>
+<body>
+  <main class="wrap">
+    <header>
+      <h1>Lunch Tracker</h1>
+      <p class="sub">Counts down to lunch eligibility: <strong>6h 45m after clock-in</strong>. Fridays and Saturdays are off days.</p>
+    </header>
+
+    <section id="welcome" class="card welcome" hidden>
+      <h2>Welcome. Three things and you're set</h2>
+      <ol>
+        <li><strong>Pin the extension.</strong> Click the puzzle-piece icon in Chrome's toolbar, then the pin next to <em>Lunch Tracker</em>. The badge shows the time left.</li>
+        <li><strong>Open HRMS once a day</strong> (<a href="https://pathaohr.live/people" target="_blank" rel="noopener">pathaohr.live/people</a>) after you punch in. Your <em>Checked In</em> time is picked up automatically.</li>
+        <li><strong>That's it.</strong> You get a notification when you're eligible. Can't reach HRMS? Use <em>Clock in now</em> in the popup; a later HRMS reading always replaces it. Or turn on <a href="#auto-card">Auto clock-in</a> below.</li>
+      </ol>
+      <button id="welcome-done" class="btn primary" type="button">Got it</button>
+    </section>
+
+    <section class="card">
+      <h2>Notifications</h2>
+      <label class="check"><input id="notifyEligible" type="checkbox"> Notify me when I become eligible</label>
+      <label class="field">
+        <span>Heads-up before eligibility</span>
+        <select id="headsUpMinutes">
+          <option value="0">Off</option>
+          <option value="5">5 minutes before</option>
+          <option value="10">10 minutes before</option>
+          <option value="15">15 minutes before</option>
+          <option value="30">30 minutes before</option>
+        </select>
+      </label>
+      <p id="settings-feedback" class="feedback" role="status"></p>
+    </section>
+
+    <section class="card" id="auto-card">
+      <h2>Auto clock-in <span class="dim">(optional)</span></h2>
+      <label class="check"><input id="autoCheckIn" type="checkbox"> Clock me in automatically when I'm on the office network</label>
+      <p class="explain-p">Chrome can't see Wi-Fi names, so the extension checks whether HRMS lets you in. On the office network it does; everywhere else it refuses. The first time it lets you in on a workday (inside the hours below), you're clocked in at that moment, marked <span class="src" data-src="auto">auto</span>. That's never earlier than your real punch, so the countdown can only run <em>late</em>, never early. Opening HRMS replaces it with your real time.</p>
+      <p class="explain-p dim">On an office VPN from home, HRMS lets you in there too. Leave this off, or use <em>Not at office? Undo</em> in the popup, which also stops auto for the rest of that day.</p>
+      <div class="field">
+        <span>Only between</span>
+        <span class="inline"><input id="autoWindowStart" type="time"> and <input id="autoWindowEnd" type="time"></span>
+      </div>
+      <details class="advanced">
+        <summary>Advanced</summary>
+        <label class="field"><span>Office check URL</span><input id="probeUrl" type="url" spellcheck="false" placeholder="https://pathaohr.live/"></label>
+      </details>
+      <div class="row-actions"><button id="check-office" class="btn ghost" type="button">Check now</button></div>
+      <p id="office-status" class="feedback" role="status"></p>
+    </section>
+
+    <section class="card" id="sync-card">
+      <h2>Phone access <span class="dim">(optional, your own server)</span></h2>
+
+      <div id="sync-off">
+        <p class="explain-p">Want to check your countdown from your phone? Run your own small Lunch Tracker server. The extension then keeps it in sync, and your phone opens a page on it. Nothing is shared with anyone else, and everything works without it.</p>
+        <ol class="steps">
+          <li>Fork the repository and deploy the server (one small binary). See <code>docs/SELF_HOSTING.md</code> in the repo.</li>
+          <li>On the server, run <code>lunch-tracker pair</code>. It prints a 6-character code, valid for 10 minutes.</li>
+          <li>Enter your server URL and that code here. Then open <code>&lt;server URL&gt;/widget</code> on your phone and pair it with another code.</li>
+        </ol>
+        <label class="field"><span>Server URL</span><input id="server-url" type="url" spellcheck="false" placeholder="https://example.com/api/lunch"></label>
+        <label class="field"><span>Pairing code</span><input id="pair-code" type="text" maxlength="6" spellcheck="false" autocomplete="off" placeholder="ABC123" class="code"></label>
+        <div class="row-actions"><button id="pair-btn" class="btn primary" type="button">Connect</button></div>
+      </div>
+
+      <div id="sync-on" hidden>
+        <p class="explain-p">Connected to <strong id="sync-url"></strong>. <span id="sync-when" class="dim"></span></p>
+        <p class="explain-p">Phone page: <a id="phone-link" target="_blank" rel="noopener"></a></p>
+        <div class="row-actions">
+          <button id="sync-now" class="btn ghost" type="button">Sync now</button>
+          <button id="unpair-btn" class="btn danger" type="button">Disconnect</button>
+        </div>
+      </div>
+      <p id="sync-feedback" class="feedback" role="status"></p>
+    </section>
+
+    <section class="card">
+      <h2>History <span class="dim">(this week and last)</span></h2>
+      <table class="week">
+        <thead><tr><th>Date</th><th>In</th><th>Source</th><th>Out</th><th>Result</th><th></th></tr></thead>
+        <tbody id="history"></tbody>
+      </table>
+      <p id="history-empty" class="dim" hidden>Nothing recorded yet.</p>
+      <div class="row-actions">
+        <button id="export" class="btn ghost" type="button">Export as JSON</button>
+        <button id="clear-all" class="btn danger" type="button">Delete all data</button>
+      </div>
+      <p id="history-feedback" class="feedback" role="status"></p>
+    </section>
+
+    <section class="card">
+      <h2>How it works</h2>
+      <ul class="explain">
+        <li><strong>Where the clock-in comes from.</strong> Each day keeps one clock-in, tagged with its source. <span class="src" data-src="hrms">HRMS</span> (read from the HRMS page) beats <span class="src" data-src="manual">manual</span> (your button press) beats <span class="src" data-src="auto">auto</span>. A lower source never overwrites a higher one.</li>
+        <li><strong>Read-only on HRMS.</strong> The extension only reads the <em>Checked In</em> time on HRMS pages. It never clicks, changes or submits anything there, and it doesn't affect your real attendance.</li>
+        <li><strong>Privacy.</strong> Everything stays in this browser (<code>chrome.storage.local</code>). Two weeks of history are kept. The extension only makes network requests for features you turn on: the office check (a bare request to HRMS that sends no cookies or data) and, if you connect one, sync with <em>your own</em> server.</li>
+        <li><strong>After midnight</strong> HRMS can still show yesterday's time. Times more than 15 minutes in the future are ignored for that reason.</li>
+      </ul>
+    </section>
+
+    <footer class="foot dim">Version <span id="version"></span></footer>
+  </main>
+  <script type="module" src="options.js"></script>
+</body>
+</html>

@@ -1,0 +1,4 @@
+{
+  "statuses": ["NotClockedIn", "ClockedIn", "Eligible", "ClockedOut", "OnLeave", "Weekend"],
+  "sources": ["hrms", "manual", "auto"]
+}

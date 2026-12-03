@@ -1,0 +1,6 @@
+{
+  "thresholdMinutes": 405,
+  "weekendDays": [5, 6],
+  "defaultTimezone": "Asia/Dhaka",
+  "futureSlackMinutes": 15
+}

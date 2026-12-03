@@ -1,0 +1,39 @@
+# Dependencies
+/node_modules/
+# Internal developer notes — never commit. README.md is the public doc.
+/DEV_README.md
+/REFACTORING.md
+
+# Build artifacts
+/lunch-tracker
+/lunch-tracker.linux
+/data/
+/widget.go.tmpl.bak
+
+# Backups and old versions
+/*.bak
+*.user.js.bak
+
+# Editor / OS noise
+.DS_Store
+*.swp
+.idea/
+.vscode/
+
+# Go test coverage
+*.coverprofile
+coverage.txt
+
+# Logs
+*.log
+
+# Local env overrides
+.env
+.env.local
+# Runtime data (personal attendance + device token hashes)
+data.json
+auth.json
+/data/
+*.tmp
+/dist/
+/lunch-tracker.linux.test

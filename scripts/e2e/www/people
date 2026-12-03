@@ -1,0 +1,14 @@
+<!doctype html><html><head><meta charset="utf-8"><title>Fake HRMS</title></head>
+<body><div id="app">Loading HRMS…</div>
+<script>
+// Simulates the SPA rendering the "Checked In" block late.
+setTimeout(() => {
+  const now = new Date();
+  const midnight = new Date(now.getFullYear(), now.getMonth(), now.getDate(), 0, 0, 1);
+  const t = new Date(Math.max(midnight.getTime(), now.getTime() - 10 * 60 * 1000));
+  let h = t.getHours(); const ap = h >= 12 ? 'PM' : 'AM'; h = h % 12 || 12;
+  const s = `${String(h).padStart(2,'0')}:${String(t.getMinutes()).padStart(2,'0')}:${String(t.getSeconds()).padStart(2,'0')} ${ap.toLowerCase()}`;
+  window.__expected = s;
+  document.getElementById('app').innerHTML = `<div class="card"><div><h6>Checked In</h6><span>${s}</span></div><div><h6>Checked Out</h6><span>--</span></div></div>`;
+}, 1500);
+</script></body></html>
