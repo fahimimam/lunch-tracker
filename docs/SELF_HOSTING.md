@@ -146,3 +146,4 @@ Everything is in `/var/lib/lunch-tracker`: `data.json` (the current workweek of 
 | Phone page keeps asking to pair | The token was revoked or the browser's site data was cleared. Pair again. |
 | Dates are a day off in the evening | Set `LUNCH_TZ` in `/etc/lunch-tracker/env` and restart. |
 | 502 from nginx | The service isn't running: `systemctl status lunch-tracker`. |
+| Guide page unstyled, images broken, phone page blank (path setup) | Your site has a regex rule for static files (`location ~* \.(css\|js\|png)$`) that wins over a plain prefix. Use `location ^~ /api/lunch/` as in `deploy/nginx-location.conf`. |

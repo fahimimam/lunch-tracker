@@ -227,6 +227,9 @@ try {
 
       // Phone page in a mobile viewport: pair with its own code.
       const phone = await openPage(`${SERVER}/widget`, 390, 844);
+      const fits = () => evalIn(phone.sessionId, 'document.documentElement.scrollWidth <= window.innerWidth');
+      await shot(phone.sessionId, 'phone-pair.png');
+      check('phone pairing screen fits a 390px-wide phone (no sideways scroll)', await fits());
       await evalIn(phone.sessionId, `document.getElementById('pair-code').value = ${JSON.stringify(pairCode())};
         document.getElementById('pair-form').requestSubmit(); true`);
       await sleep(1500);
@@ -238,6 +241,7 @@ try {
       check('phone pairs and shows the laptop\'s HRMS clock-in', phoneView.paired && phoneView.rows.includes(st.state.clockIn),
         `${phoneView.head} | ${phoneView.rows}`);
       await shot(phone.sessionId, 'phone.png');
+      check('phone day view fits a 390px-wide phone', await fits());
 
       // Clock out on the phone (two taps: not eligible yet) → laptop picks it up.
       const tapClockOut = `[...document.querySelectorAll('#actions button')].find(b => /Clock out|confirm/.test(b.textContent)).click(); true`;
