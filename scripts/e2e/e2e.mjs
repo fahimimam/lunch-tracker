@@ -246,6 +246,18 @@ try {
       const head2 = await evalIn(phone.sessionId, "document.getElementById('headline').textContent");
       check('undo on the laptop reaches the phone', head2 === 'Counting down', head2);
 
+      // Guide page for new users + the extension download it links to.
+      const guide = await openPage(`${SERVER}/`, 1100, 4200);
+      const g = await evalIn(guide.sessionId, `({ h1: document.querySelector('h1').textContent,
+        imgs: [...document.images].map(i => i.complete && i.naturalWidth > 0),
+        dl: document.querySelector('a[download]').href })`);
+      const zip = await fetch(g.dl);
+      const zipBytes = new Uint8Array(await zip.arrayBuffer());
+      check('guide page renders with working screenshots', g.imgs.length >= 3 && g.imgs.every(Boolean), `${g.imgs.length} images`);
+      check('guide download link returns the extension zip', zip.ok && zipBytes[0] === 0x50 && zipBytes[1] === 0x4b, `${zipBytes.length} bytes`);
+      const { data } = await cdp('Page.captureScreenshot', { format: 'png', captureBeyondViewport: true }, guide.sessionId);
+      writeFileSync(join(OUT, 'guide.png'), Buffer.from(data, 'base64'));
+
       // Phone page security headers.
       const res = await fetch(`${SERVER}/widget`);
       check('phone page sends a strict CSP', /script-src 'self'/.test(res.headers.get('content-security-policy') || ''));

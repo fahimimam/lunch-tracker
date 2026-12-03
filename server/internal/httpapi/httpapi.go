@@ -10,19 +10,26 @@
 //	{base}/v1/days       GET   stored day records
 //	{base}/v1/days/{d}   PUT / DELETE one day (merge rules in package state)
 //	{base}/widget        GET   phone page (installable web app); pairs itself
+//	{base}/ , {base}/guide GET how-to page for new users (also "/" when base is root)
+//	{base}/download/*.zip GET  the Chrome extension, zipped from the embedded copy
 //	{base}/healthz       GET   public liveness probe (also served at /healthz)
 package httpapi
 
 import (
+	"bytes"
 	"embed"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"html/template"
 	"io/fs"
 	"log"
 	"net/http"
 	"strings"
+	"sync"
 	"time"
+
+	"github.com/fahimimam/lunch-tracker/extension"
 
 	"github.com/fahimimam/lunch-tracker/server/internal/auth"
 	"github.com/fahimimam/lunch-tracker/server/internal/state"
@@ -31,6 +38,11 @@ import (
 
 //go:embed widget
 var widgetFS embed.FS
+
+//go:embed guide
+var guideFS embed.FS
+
+var guideTmpl = template.Must(template.ParseFS(guideFS, "guide/index.html"))
 
 const maxBodyBytes = 16 << 10
 
@@ -68,8 +80,16 @@ func CleanBasePath(p string) (string, error) {
 
 type server struct {
 	Config
-	assets fs.FS
+	assets fs.FS // phone page
+	guide  fs.FS // guide page assets
+
+	zipOnce sync.Once
+	zipData []byte
+	zipErr  error
 }
+
+// zipName is the download filename, versioned so browsers don't reuse a stale copy.
+func zipName() string { return "lunch-tracker-extension-" + extension.Version() + ".zip" }
 
 // New returns the full handler (routes + CORS).
 func New(cfg Config) http.Handler {
@@ -77,7 +97,11 @@ func New(cfg Config) http.Handler {
 	if err != nil {
 		panic(err) // embedded at build time; cannot fail at runtime
 	}
-	s := &server{Config: cfg, assets: assets}
+	guide, err := fs.Sub(guideFS, "guide")
+	if err != nil {
+		panic(err)
+	}
+	s := &server{Config: cfg, assets: assets, guide: guide}
 
 	mux := http.NewServeMux()
 	b := cfg.BasePath
@@ -85,7 +109,20 @@ func New(cfg Config) http.Handler {
 	if b != "" {
 		mux.HandleFunc("GET "+b+"/healthz", s.handleHealth)
 	}
-	mux.HandleFunc("GET /{$}", s.handleIndex)
+	if b == "" {
+		mux.HandleFunc("GET /{$}", s.handleGuide)
+	} else {
+		mux.HandleFunc("GET /{$}", func(w http.ResponseWriter, r *http.Request) {
+			http.Redirect(w, r, b+"/", http.StatusFound)
+		})
+		mux.HandleFunc("GET "+b+"/{$}", s.handleGuide)
+	}
+	mux.HandleFunc("GET "+b+"/guide", s.handleGuide)
+	mux.HandleFunc("GET "+b+"/guide/{$}", func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, b+"/guide", http.StatusMovedPermanently)
+	})
+	mux.HandleFunc("GET "+b+"/guide/{file}", s.handleGuideAsset)
+	mux.HandleFunc("GET "+b+"/download/{file}", s.handleDownload)
 
 	mux.HandleFunc("POST "+b+"/v1/pair", s.handlePair)
 	mux.HandleFunc("POST "+b+"/v1/unpair", s.requireToken(s.handleUnpair))
@@ -335,10 +372,68 @@ func contentType(name string) string {
 // Misc
 // ---------------------------------------------------------------------------
 
-func (s *server) handleIndex(w http.ResponseWriter, r *http.Request) {
-	w.Header().Set("Content-Type", "text/html; charset=utf-8")
-	fmt.Fprintf(w, `<!doctype html><meta charset="utf-8"><title>Lunch Tracker</title>
-<h1>Lunch Tracker</h1><ul><li><a href="%s/widget">Phone page</a></li><li><a href="/healthz">/healthz</a></li></ul>`, s.BasePath)
+// ---------------------------------------------------------------------------
+// Guide page + extension download
+// ---------------------------------------------------------------------------
+
+func (s *server) handleGuide(w http.ResponseWriter, r *http.Request) {
+	var buf bytes.Buffer
+	err := guideTmpl.Execute(&buf, map[string]string{
+		"Version":       extension.Version(),
+		"ZipName":       zipName(),
+		"ServerVersion": s.Version,
+	})
+	if err != nil {
+		log.Printf("guide template: %v", err)
+		writeError(w, http.StatusInternalServerError, "guide unavailable")
+		return
+	}
+	h := w.Header()
+	h.Set("Content-Type", "text/html; charset=utf-8")
+	h.Set("Content-Security-Policy", widgetCSP)
+	h.Set("X-Content-Type-Options", "nosniff")
+	h.Set("Referrer-Policy", "no-referrer")
+	h.Set("Cache-Control", "no-cache")
+	_, _ = w.Write(buf.Bytes())
+}
+
+func (s *server) handleGuideAsset(w http.ResponseWriter, r *http.Request) {
+	name := r.PathValue("file")
+	if name == "index.html" || strings.ContainsAny(name, "/\\") || strings.HasPrefix(name, ".") {
+		http.NotFound(w, r)
+		return
+	}
+	b, err := fs.ReadFile(s.guide, name)
+	if err != nil {
+		http.NotFound(w, r)
+		return
+	}
+	w.Header().Set("Content-Type", contentType(name))
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	w.Header().Set("Cache-Control", "public, max-age=3600")
+	_, _ = w.Write(b)
+}
+
+// handleDownload serves the extension zip. Only the current versioned
+// name and the "latest" alias exist; anything else is 404.
+func (s *server) handleDownload(w http.ResponseWriter, r *http.Request) {
+	name := r.PathValue("file")
+	if name != zipName() && name != "lunch-tracker-extension.zip" {
+		http.NotFound(w, r)
+		return
+	}
+	s.zipOnce.Do(func() { s.zipData, s.zipErr = extension.Zip("lunch-tracker") })
+	if s.zipErr != nil {
+		log.Printf("extension zip: %v", s.zipErr)
+		writeError(w, http.StatusInternalServerError, "download unavailable")
+		return
+	}
+	h := w.Header()
+	h.Set("Content-Type", "application/zip")
+	h.Set("Content-Disposition", `attachment; filename="`+zipName()+`"`)
+	h.Set("X-Content-Type-Options", "nosniff")
+	h.Set("Cache-Control", "no-cache")
+	_, _ = w.Write(s.zipData)
 }
 
 func (s *server) handleHealth(w http.ResponseWriter, r *http.Request) {

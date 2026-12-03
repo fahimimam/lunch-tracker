@@ -1,14 +1,17 @@
 package httpapi
 
 import (
+	"bytes"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/fahimimam/lunch-tracker/extension"
 	"github.com/fahimimam/lunch-tracker/server/internal/auth"
 	"github.com/fahimimam/lunch-tracker/server/internal/store"
 )
@@ -358,5 +361,55 @@ func TestPhonePage(t *testing.T) {
 	}
 	if rr := get("/api/lunch/widget/"); rr.Code != http.StatusMovedPermanently || rr.Header().Get("Location") != "/api/lunch/widget" {
 		t.Errorf("trailing slash: %d -> %q", rr.Code, rr.Header().Get("Location"))
+	}
+}
+
+func TestGuidePage(t *testing.T) {
+	for _, base := range []string{"/api/lunch", ""} {
+		hs := newHarness(t)
+		hs.h = New(Config{Store: hs.store, Auth: hs.auth, Now: func() time.Time { return hs.now }, BasePath: base, Version: "test"})
+		get := func(path string) *httptest.ResponseRecorder {
+			rr := httptest.NewRecorder()
+			hs.h.ServeHTTP(rr, httptest.NewRequest("GET", path, nil))
+			return rr
+		}
+		for _, p := range []string{base + "/", base + "/guide"} {
+			rr := get(p)
+			body := rr.Body.String()
+			if rr.Code != 200 || !strings.Contains(body, "How to install") || !strings.Contains(body, "v"+extension.Version()) {
+				t.Fatalf("[%q] %s: %d", base, p, rr.Code)
+			}
+			if !strings.Contains(rr.Header().Get("Content-Security-Policy"), "script-src 'self'") || strings.Contains(body, "<script") {
+				t.Errorf("[%q] guide must be script-free under a strict CSP", base)
+			}
+			// Every relative asset/link on the page must resolve from this URL.
+			dir := p[:strings.LastIndex(p, "/")+1]
+			for _, m := range regexp.MustCompile(`(?:src|href)="([a-z][^"#:]*)"`).FindAllStringSubmatch(body, -1) {
+				if rr := get(dir + m[1]); rr.Code != 200 {
+					t.Errorf("[%q] %s references %s → %d", base, p, dir+m[1], rr.Code)
+				}
+			}
+		}
+		if base != "" {
+			if rr := get("/"); rr.Code != http.StatusFound || rr.Header().Get("Location") != base+"/" {
+				t.Errorf("root should redirect to the guide: %d %q", rr.Code, rr.Header().Get("Location"))
+			}
+		}
+		if rr := get(base + "/guide/"); rr.Code != http.StatusMovedPermanently {
+			t.Errorf("[%q] /guide/ should redirect: %d", base, rr.Code)
+		}
+		if rr := get(base + "/guide/index.html"); rr.Code != 404 {
+			t.Errorf("[%q] raw template must not be served: %d", base, rr.Code)
+		}
+		for _, name := range []string{zipName(), "lunch-tracker-extension.zip"} {
+			rr := get(base + "/download/" + name)
+			if rr.Code != 200 || rr.Header().Get("Content-Type") != "application/zip" || !bytes.HasPrefix(rr.Body.Bytes(), []byte("PK")) ||
+				!strings.Contains(rr.Header().Get("Content-Disposition"), zipName()) {
+				t.Errorf("[%q] download %s: %d %v", base, name, rr.Code, rr.Header())
+			}
+		}
+		if rr := get(base + "/download/other.zip"); rr.Code != 404 {
+			t.Errorf("[%q] unknown download: %d", base, rr.Code)
+		}
 	}
 }

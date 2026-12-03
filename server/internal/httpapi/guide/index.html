@@ -1,0 +1,143 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#150826">
+  <title>Lunch Tracker: how to use it</title>
+  <link rel="icon" href="widget/icon-192.png">
+  <link rel="stylesheet" href="guide/guide.css">
+</head>
+<body>
+<main>
+
+<header class="hero">
+  <p class="brand">Lunch Tracker</p>
+  <h1>Know exactly when you're eligible for lunch.</h1>
+  <p class="lead">A Chrome extension that reads your <em>Checked In</em> time from HRMS and counts down to <strong>6 hours 45 minutes</strong> after it: the point where the lunch allowance applies. Fridays and Saturdays are off days.</p>
+  <p class="cta">
+    <a class="btn primary" href="download/{{.ZipName}}" download>Download the extension <span class="dim">v{{.Version}}</span></a>
+    <a class="btn" href="#install">How to install</a>
+  </p>
+  <nav class="toc">
+    <a href="#install">Install</a> · <a href="#daily">Daily use</a> · <a href="#badge">The badge</a> ·
+    <a href="#popup">The popup</a> · <a href="#auto">Auto clock-in</a> · <a href="#phone">Phone</a> ·
+    <a href="#privacy">Privacy</a> · <a href="#faq">Problems?</a>
+  </nav>
+</header>
+
+<section id="install">
+  <h2>1 · Install (2 minutes)</h2>
+  <ol class="steps">
+    <li><strong>Download</strong> the zip above and <strong>unzip</strong> it. You get a folder called <code>lunch-tracker</code>.</li>
+    <li><strong>Move that folder somewhere permanent</strong>, for example <code>Documents/lunch-tracker</code>. Chrome runs the extension from this folder, so don't delete it, and keep it at the same path (moving it later resets your history).</li>
+    <li>Open <code>chrome://extensions</code> in Chrome (type it in the address bar).</li>
+    <li>Turn on <strong>Developer mode</strong> (switch at the top-right).</li>
+    <li>Click <strong>Load unpacked</strong> and choose the <code>lunch-tracker</code> folder.</li>
+    <li><strong>Pin it:</strong> click the puzzle-piece icon in the toolbar, then the pin next to <em>Lunch Tracker</em>. The badge on the icon is where the countdown lives.</li>
+  </ol>
+  <p class="note">A welcome page opens after installing. You can close it. <strong>Updating later:</strong> download the new zip, replace the <em>contents</em> of the same folder, then press the ↻ reload button on the extension's card in <code>chrome://extensions</code>. Your history is kept.</p>
+</section>
+
+<section id="daily">
+  <h2>2 · Daily use: one thing to remember</h2>
+  <div class="split">
+    <div>
+      <p><strong>After you punch in, open HRMS once</strong> (<code>pathaohr.live/people</code>, the page that shows <em>Checked In</em>). The extension reads your time from that page automatically, within a few seconds. You don't click anything.</p>
+      <p>From then on:</p>
+      <ul>
+        <li>the toolbar badge shows the time left, e.g. <code>2h05</code>, then <code>45m</code>;</li>
+        <li>you get a notification <strong>exactly</strong> when you're eligible (plus an optional heads-up 5–30 minutes before);</li>
+        <li>click the icon any time for the full countdown.</li>
+      </ul>
+      <p class="note">HRMS only opens on the office network. If you can't reach it, use <strong>Clock in now</strong> in the popup. The next time HRMS is read, the real time replaces it.</p>
+    </div>
+    <figure><img src="guide/shot-popup.png" width="330" alt="Popup counting down, clock-in read from HRMS"><figcaption>Counting down, clock-in read from HRMS.</figcaption></figure>
+  </div>
+</section>
+
+<section id="badge">
+  <h2>3 · Reading the badge</h2>
+  <table class="legend">
+    <tr><td><span class="b amber">2h05</span> <span class="b amber">45m</span></td><td>Clocked in, time left until you're eligible.</td></tr>
+    <tr><td><span class="b green">✓</span></td><td>Eligible for lunch.</td></tr>
+    <tr><td><span class="b blue">✓</span> <span class="b blue">✗</span></td><td>Clocked out: ✓ you'd reached 6h 45m, ✗ you hadn't.</td></tr>
+    <tr><td><span class="b purple">L</span></td><td>Today is marked as leave.</td></tr>
+    <tr><td><span class="b grey">··</span></td><td>Not clocked in yet today: open HRMS.</td></tr>
+    <tr><td><span class="b grey">&nbsp;</span></td><td>No badge: Friday or Saturday.</td></tr>
+  </table>
+  <p class="note">Hover over the icon to see the exact time you become eligible.</p>
+</section>
+
+<section id="popup">
+  <h2>4 · The popup</h2>
+  <p>Each day keeps one clock-in, and the popup shows where it came from:</p>
+  <table class="legend">
+    <tr><td><span class="src hrms">HRMS</span></td><td>Read from the HRMS page. The real thing, and it always wins.</td></tr>
+    <tr><td><span class="src manual">manual</span></td><td>You pressed <em>Clock in now</em>. Replaced as soon as HRMS is read.</td></tr>
+    <tr><td><span class="src auto">auto</span></td><td>Detected from the office network (optional, see below). Replaced by HRMS or manual.</td></tr>
+  </table>
+  <p>Buttons appear only when they make sense: <strong>Clock in now</strong>, <strong>Clock out</strong>, <strong>On leave</strong> / <strong>Clear leave</strong>, <strong>Undo clock-in</strong> and <strong>Undo clock-out</strong>. Buttons that need care ask you to <em>tap again to confirm</em>. Open <em>This week</em> at the bottom for Sunday–Thursday at a glance.</p>
+  <p>The ⚙ button opens <strong>Settings</strong>: notifications, auto clock-in, two weeks of history (with delete), export to JSON, and phone access.</p>
+</section>
+
+<section id="auto">
+  <h2>5 · Auto clock-in <span class="dim">(optional, off by default)</span></h2>
+  <div class="split">
+    <div>
+      <p>Forget to open HRMS? Turn on <strong>Settings → Auto clock-in</strong>. Chrome can't see Wi-Fi names, so the extension checks whether HRMS answers. HRMS only answers on the office network. The first time it does on a workday (between hours you choose, 07:00–14:00 by default), you're clocked in at that moment, marked <span class="src auto">auto</span>.</p>
+      <ul>
+        <li>That moment is never earlier than your real punch, so the countdown can only run <strong>late, never early</strong>. Opening HRMS later fixes it to the exact time.</li>
+        <li>On the office VPN from home, HRMS answers too. Press <strong>Not at office? Undo</strong>; auto then stays off for the rest of that day.</li>
+        <li><strong>Check now</strong> in Settings tells you immediately whether you're on the office network.</li>
+      </ul>
+    </div>
+    <figure><img src="guide/shot-popup-auto.png" width="330" alt="Popup with an auto-detected clock-in and the Not at office? Undo button"><figcaption>An auto clock-in, with the undo for "I'm not actually at the office".</figcaption></figure>
+  </div>
+</section>
+
+<section id="phone">
+  <h2>6 · On your phone <span class="dim">(optional, needs your own server)</span></h2>
+  <div class="split">
+    <div>
+      <p>The extension works entirely on its own. If you also want the countdown on your phone, you need <strong>your own</strong> small Lunch Tracker server. Each server belongs to one person: this site is someone's personal server, and you can't pair with it.</p>
+      <ol class="steps">
+        <li>Host the server yourself: fork the repository and follow <code>docs/SELF_HOSTING.md</code>. It's one small program.</li>
+        <li>On your server run <code>lunch-tracker pair</code>, then enter your server URL and the code in <strong>Settings → Phone access</strong>.</li>
+        <li>Open <code>&lt;your server&gt;/widget</code> on your phone, pair it with another code, then use <em>Add to Home Screen</em>.</li>
+      </ol>
+      <p>Changes go both ways: clock out on the phone and the laptop knows, and the other way round.</p>
+    </div>
+    <figure><img src="guide/shot-phone.png" width="300" alt="Phone page counting down"><figcaption>The phone page.</figcaption></figure>
+  </div>
+</section>
+
+<section id="privacy">
+  <h2>7 · Privacy and what it never does</h2>
+  <ul>
+    <li><strong>It never changes your attendance.</strong> On HRMS it only <em>reads</em> the Checked In time. It never clicks, submits or edits anything. Your allowance is still decided by HRMS's own records; this is a reminder.</li>
+    <li><strong>Your data stays in your Chrome</strong>: two weeks of clock-ins, on this computer. Nothing is sent anywhere unless you turn on auto clock-in (a bare "are you there?" request to HRMS, with no cookies or data) or connect your own server.</li>
+    <li>No accounts, no analytics, no third parties.</li>
+  </ul>
+</section>
+
+<section id="faq">
+  <h2>8 · Problems?</h2>
+  <details><summary>I opened HRMS but the badge still shows <code>··</code></summary>
+    <p>Make sure you're on the page that actually shows <em>Checked In</em> with a time, and reload it once. If you just installed or reloaded the extension, tabs that were already open don't have it yet, so reload the HRMS tab. Also check <code>chrome://extensions</code> → Lunch Tracker → Details → <em>Site access</em> allows HRMS.</p></details>
+  <details><summary>Just after midnight it ignored HRMS</summary>
+    <p>On purpose. HRMS can still show yesterday's time after midnight, so a clock-in more than 15 minutes in the future is ignored. Open HRMS again after you punch in.</p></details>
+  <details><summary>The countdown is off by hours</summary>
+    <p>The extension uses your computer's clock and timezone. Check the computer's date, time and timezone settings.</p></details>
+  <details><summary>I clocked in (or out) by mistake</summary>
+    <p>Open the popup: <em>Undo clock-in</em> (for manual or auto times) and <em>Undo clock-out</em> are right there. Settings → History lets you delete any day.</p></details>
+  <details><summary>Chrome warns about "developer mode extensions"</summary>
+    <p>That's normal for extensions loaded from a folder rather than the Chrome Web Store. Keep it enabled.</p></details>
+  <details><summary>I got a new computer</summary>
+    <p>Install the extension again. History lives in Chrome on each computer (Settings → <em>Export as JSON</em> if you want a copy). With your own server connected, your days come back after pairing.</p></details>
+</section>
+
+<footer>Lunch Tracker extension v{{.Version}} · server {{.ServerVersion}}</footer>
+</main>
+</body>
+</html>
