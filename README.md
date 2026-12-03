@@ -14,7 +14,7 @@ Lunch Tracker is a **Chrome extension** that reads your *Checked In* time from H
 
 1. **After you punch in, open HRMS once.** A read-only content script picks up the *Checked In* time. It never clicks or changes anything on HRMS, and HRMS remains the record that decides the allowance.
 2. The **badge** counts down (`2h05` … `45m` … `✓`) and a **notification** fires at 6h 45m, with an optional heads-up before.
-3. Can't reach HRMS? **Clock in now** from the popup, or turn on **auto clock-in**. That one detects the office network (HRMS only answers there) and clocks you in at that moment, which is never earlier than your real punch.
+3. Can't reach HRMS? **Clock in now** from the popup, or turn on **auto clock-in**. That one detects the office network (HRMS only lets you in there; elsewhere it refuses) and clocks you in at that moment, which is never earlier than your real punch.
 
 Every day keeps one clock-in tagged with its source, ranked **HRMS > manual > auto**. A lower-ranked time never overwrites a higher one, on any device. So an auto or manual time is always corrected by the real HRMS time once HRMS is read.
 

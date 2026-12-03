@@ -90,12 +90,12 @@ $('check-office').addEventListener('click', async () => {
     let text;
     let kind = 'ok';
     if (r.net && r.net.reachable) {
-      text = `HRMS answered in ${r.net.ms} ms: you're on the office network.`;
+      text = `HRMS let us in (${r.net.ms} ms): you're on the office network.`;
       if (r.clockedIn) text += ` Clocked in automatically at ${r.clockedIn}.`;
       else if (r.decision && !r.decision.go) text += ` No auto clock-in because ${REASONS[r.decision.reason] || r.decision.reason}.`;
     } else {
       kind = '';
-      text = `HRMS didn't answer (${(r.net && r.net.error) || 'no response'}): you're not on the office network.`;
+      text = `HRMS didn't let us in (${(r.net && r.net.error) || 'no response'}): you're not on the office network.`;
     }
     const f = $('office-status');
     f.textContent = text;

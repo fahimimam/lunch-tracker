@@ -23,7 +23,7 @@ The extension makes no network requests unless you turn on:
 
 | Feature | Request | What is sent |
 |---|---|---|
-| **Auto clock-in** (off by default) | A `HEAD` request to HRMS every few minutes on workdays, inside your chosen hours, until you're clocked in | Nothing. No cookies, no data. Only whether HRMS answers is used. |
+| **Auto clock-in** (off by default) | A `HEAD` request to HRMS every few minutes on workdays, inside your chosen hours, until you're clocked in | Nothing. No cookies, no data. Only the response status is used: let in (office) or refused (elsewhere). |
 | **Phone access** (off unless you connect a server) | Sync with **your own** server's URL | Your day records, authenticated with this browser's token |
 
 No analytics, no tracking, no third parties.

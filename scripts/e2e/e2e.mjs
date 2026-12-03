@@ -185,6 +185,12 @@ try {
     st = await msg({ type: 'get-state' });
     check('unreachable office host: no clock-in', chk.net.reachable === false && st.state.status === 'NotClockedIn', chk.net.error);
 
+    // The real-world case: off-site, HRMS still answers, but with 403.
+    await msg({ type: 'set-settings', settings: { probeUrl: 'https://pathaohr.live/outside' } });
+    chk = await msg({ type: 'check-office' });
+    st = await msg({ type: 'get-state' });
+    check('HRMS answering 403 (outside the office): no clock-in', chk.net.reachable === false && chk.net.status === 403 && st.state.status === 'NotClockedIn', chk.net.error);
+
     await msg({ type: 'set-settings', settings: { probeUrl: 'https://pathaohr.live/' } });
     chk = await msg({ type: 'check-office' });
     check('"Check now" clocks in via auto', !!chk.clockedIn, chk.clockedIn);

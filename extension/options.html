@@ -43,8 +43,8 @@
     <section class="card" id="auto-card">
       <h2>Auto clock-in <span class="dim">(optional)</span></h2>
       <label class="check"><input id="autoCheckIn" type="checkbox"> Clock me in automatically when I'm on the office network</label>
-      <p class="explain-p">Chrome can't see Wi-Fi names, so the extension checks whether HRMS answers. HRMS only answers on the office network. The first time it does on a workday (inside the hours below), you're clocked in at that moment, marked <span class="src" data-src="auto">auto</span>. That's never earlier than your real punch, so the countdown can only run <em>late</em>, never early. Opening HRMS replaces it with your real time.</p>
-      <p class="explain-p dim">On an office VPN from home, HRMS answers there too. Leave this off, or use <em>Not at office? Undo</em> in the popup, which also stops auto for the rest of that day.</p>
+      <p class="explain-p">Chrome can't see Wi-Fi names, so the extension checks whether HRMS lets you in. On the office network it does; everywhere else it refuses. The first time it lets you in on a workday (inside the hours below), you're clocked in at that moment, marked <span class="src" data-src="auto">auto</span>. That's never earlier than your real punch, so the countdown can only run <em>late</em>, never early. Opening HRMS replaces it with your real time.</p>
+      <p class="explain-p dim">On an office VPN from home, HRMS lets you in there too. Leave this off, or use <em>Not at office? Undo</em> in the popup, which also stops auto for the rest of that day.</p>
       <div class="field">
         <span>Only between</span>
         <span class="inline"><input id="autoWindowStart" type="time"> and <input id="autoWindowEnd" type="time"></span>

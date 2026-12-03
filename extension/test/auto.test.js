@@ -9,13 +9,39 @@ import { createStore, DEFAULT_SETTINGS } from '../src/store.js';
 
 // ---- probe -----------------------------------------------------------------
 
-test('probe: any response means reachable, and never sends cookies', async () => {
+// Real HRMS behaviour (observed 2026-12-03): office -> 302 to login,
+// outside -> 403 from Cloudflare. Answering at all is NOT "at the office".
+test('probe: office redirect means at the office; never sends cookies or follows it', async () => {
   let opts;
-  const r = await probe('https://hr.example/', { fetchImpl: async (_u, o) => { opts = o; return { type: 'opaque' }; } });
+  const r = await probe('https://hr.example/', {
+    fetchImpl: async (_u, o) => { opts = o; return { type: 'opaqueredirect', status: 0 }; },
+  });
   assert.equal(r.reachable, true);
-  assert.equal(opts.mode, 'no-cors');
   assert.equal(opts.credentials, 'omit');
   assert.equal(opts.cache, 'no-store');
+  assert.equal(opts.redirect, 'manual');
+  assert.equal(opts.mode, undefined, 'must not be no-cors: the status has to be readable');
+});
+
+test('probe: 403 from outside the office is NOT the office', async () => {
+  const r = await probe('https://hr.example/', { fetchImpl: async () => ({ type: 'basic', status: 403 }) });
+  assert.deepEqual([r.reachable, r.status], [false, 403]);
+  assert.match(r.error, /403/);
+});
+
+test('probe: status classification', async () => {
+  for (const [res, want] of [
+    [{ type: 'basic', status: 200 }, true],
+    [{ type: 'basic', status: 302 }, true],
+    [{ type: 'opaqueredirect', status: 0 }, true],
+    [{ type: 'basic', status: 401 }, false],
+    [{ type: 'basic', status: 404 }, false],
+    [{ type: 'basic', status: 503 }, false],
+    [{ type: 'opaque', status: 0 }, false], // unreadable: never guess "office"
+  ]) {
+    const r = await probe('https://hr.example/', { fetchImpl: async () => res });
+    assert.equal(r.reachable, want, JSON.stringify(res));
+  }
 });
 
 test('probe: network error means not reachable', async () => {

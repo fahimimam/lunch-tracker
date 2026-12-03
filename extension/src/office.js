@@ -1,15 +1,25 @@
 // Office-network detection.
 //
-// Chrome extensions cannot read the Wi-Fi name, but HRMS only answers
-// on the office network. So: if the HRMS host responds at all, we are
-// at the office. We never read the response (no-cors, opaque), we only
-// care whether the request reached a server.
+// Chrome extensions cannot read the Wi-Fi name. HRMS sits behind
+// Cloudflare: on the office network it lets you in (redirect to its
+// login page), from anywhere else it refuses with 403 Forbidden. It does
+// NOT go silent off-site, so "it answered" is not enough; we look at
+// the status. The extension has host permission for the HRMS sites, so
+// the status is readable (no opaque no-cors response).
+//
+//   office  -> 3xx (seen here as an opaque redirect) or 2xx  => reachable
+//   outside -> 403, other 4xx/5xx, network error, timeout     => not
 
 export const DEFAULT_PROBE_URL = 'https://pathaohr.live/';
 export const PROBE_TIMEOUT_MS = 4000;
 
+/** True when the HRMS response means "you're on the office network". */
+export function letsUsIn(res) {
+  return res.type === 'opaqueredirect' || (res.status >= 200 && res.status < 400);
+}
+
 /**
- * Probe `url`. Resolves {reachable, ms, error?}; never rejects.
+ * Probe `url`. Resolves {reachable, ms, status?, error?}; never rejects.
  * `fetchImpl` is injectable for tests.
  */
 export async function probe(url, { fetchImpl = fetch, timeoutMs = PROBE_TIMEOUT_MS } = {}) {
@@ -17,14 +27,16 @@ export async function probe(url, { fetchImpl = fetch, timeoutMs = PROBE_TIMEOUT_
   const timer = setTimeout(() => ctrl.abort(), timeoutMs);
   const started = Date.now();
   try {
-    await fetchImpl(url, {
+    const res = await fetchImpl(url, {
       method: 'HEAD',
-      mode: 'no-cors',      // opaque response is fine: any response = reachable
       cache: 'no-store',
-      credentials: 'omit',  // never send HRMS cookies just to check reachability
+      credentials: 'omit',  // never send HRMS cookies just to check where we are
+      redirect: 'manual',   // the redirect itself is the "office" signal; don't load the login page
       signal: ctrl.signal,
     });
-    return { reachable: true, ms: Date.now() - started };
+    const ms = Date.now() - started;
+    if (letsUsIn(res)) return { reachable: true, ms, status: res.status };
+    return { reachable: false, ms, status: res.status, error: `HRMS refused (HTTP ${res.status})` };
   } catch (e) {
     const error = ctrl.signal.aborted ? 'timeout' : String((e && e.message) || e);
     return { reachable: false, ms: Date.now() - started, error };
