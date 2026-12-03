@@ -4,8 +4,21 @@
 # server locally for the sync / phone-page checks, and drives it all via CDP.
 set -euo pipefail
 HERE="$(cd "$(dirname "$0")" && pwd)"; ROOT="$(cd "$HERE/../.." && pwd)"
-CH="$(ls -d "$HOME"/Library/Caches/ms-playwright/chromium-*/chrome-mac-*/"Google Chrome for Testing.app"/Contents/MacOS/"Google Chrome for Testing" 2>/dev/null | tail -1)"
-[ -x "$CH" ] || { echo "Chromium for Testing not found in the Playwright cache (npx playwright install chromium)"; exit 1; }
+# Chromium: $LT_CHROME, else Playwright's cache (macOS or Linux).
+# Install with: npx playwright install chromium
+CH="${LT_CHROME:-}"
+if [ -z "$CH" ]; then
+  for cache in "$HOME/Library/Caches/ms-playwright" "$HOME/.cache/ms-playwright"; do
+    [ -d "$cache" ] || continue
+    CH="$(find "$cache" -maxdepth 6 -type f \( -name 'Google Chrome for Testing' -o -name chrome \) -perm -u+x 2>/dev/null \
+          | grep -v headless_shell | sort | tail -1)"
+    [ -n "$CH" ] && break
+  done
+fi
+if [ -z "$CH" ] || [ ! -x "$CH" ]; then
+  echo "Chromium not found: set LT_CHROME or run 'npx playwright install chromium'"
+  exit 1
+fi
 TMP="$(mktemp -d)"; SRV=""
 trap '[ -n "$SRV" ] && kill $SRV 2>/dev/null; rm -rf "$TMP"' EXIT
 

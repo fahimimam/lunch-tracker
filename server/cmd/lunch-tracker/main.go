@@ -5,6 +5,7 @@
 //	lunch-tracker pair [-name N] print a one-time pairing code for a new device
 //	lunch-tracker devices        list paired devices
 //	lunch-tracker revoke <id>    unpair a device
+//	lunch-tracker export-extension <file.zip>  write the bundled Chrome extension
 //	lunch-tracker version
 //
 // Configuration is environment-only:
@@ -31,8 +32,10 @@ import (
 	"syscall"
 	"text/tabwriter"
 	"time"
+	_ "time/tzdata" // timezone database built in: works on minimal images without /usr/share/zoneinfo
 
 	"github.com/fahimimam/lunch-tracker/contract"
+	"github.com/fahimimam/lunch-tracker/extension"
 	"github.com/fahimimam/lunch-tracker/server/internal/auth"
 	"github.com/fahimimam/lunch-tracker/server/internal/httpapi"
 	"github.com/fahimimam/lunch-tracker/server/internal/store"
@@ -60,6 +63,12 @@ func main() {
 
 	var err error
 	switch cmd {
+	case "pair", "devices", "revoke":
+		if err := checkOwner(dataDir); err != nil {
+			log.Fatal(err)
+		}
+	}
+	switch cmd {
 	case "serve":
 		err = serve(dataDir)
 	case "pair":
@@ -68,10 +77,12 @@ func main() {
 		err = devices(dataDir)
 	case "revoke":
 		err = revoke(dataDir, args)
+	case "export-extension":
+		err = exportExtension(args)
 	case "version":
 		fmt.Println(version)
 	default:
-		fmt.Fprintf(os.Stderr, "unknown command %q (want serve, pair, devices, revoke, version)\n", cmd)
+		fmt.Fprintf(os.Stderr, "unknown command %q (want serve, pair, devices, revoke, export-extension, version)\n", cmd)
 		os.Exit(2)
 	}
 	if err != nil {
@@ -184,6 +195,22 @@ func revoke(dataDir string, args []string) error {
 		return err
 	}
 	fmt.Printf("Revoked %s\n", args[0])
+	return nil
+}
+
+// exportExtension writes the same zip the guide page offers for download.
+func exportExtension(args []string) error {
+	if len(args) != 1 {
+		return errors.New("usage: lunch-tracker export-extension <file.zip>")
+	}
+	b, err := extension.Zip("lunch-tracker")
+	if err != nil {
+		return err
+	}
+	if err := os.WriteFile(args[0], b, 0o644); err != nil {
+		return err
+	}
+	fmt.Printf("Wrote %s (extension v%s, %d bytes)\n", args[0], extension.Version(), len(b))
 	return nil
 }
 

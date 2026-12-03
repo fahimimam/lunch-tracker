@@ -17,8 +17,11 @@ const chrome = spawn(CHROME, [
   `--disable-extensions-except=${EXT}`, `--load-extension=${EXT}`,
   '--headless=new', '--no-first-run', '--no-default-browser-check',
   '--host-resolver-rules=MAP pathaohr.live 127.0.0.1:8443', '--ignore-certificate-errors',
+  // CI runners (Ubuntu 24.04) block Chrome's user-namespace sandbox.
+  ...(process.env.CI ? ['--no-sandbox'] : []),
   'about:blank',
-], { stdio: 'ignore' });
+  // Browser and server must agree on "today": run both in the policy timezone.
+], { stdio: 'ignore', env: { ...process.env, TZ: 'Asia/Dhaka' } });
 
 let ws, id = 0;
 const pending = new Map();
@@ -203,7 +206,7 @@ try {
   // ---- Sync with a real self-hosted server + the phone page --------------
   if (process.env.LT_BIN && !weekend) {
     const SERVER = 'http://127.0.0.1:5058/api/lunch';
-    const env = { ...process.env, LUNCH_ADDR: '127.0.0.1:5058', LUNCH_DATA_DIR: process.env.LT_DATA };
+    const env = { ...process.env, LUNCH_ADDR: '127.0.0.1:5058', LUNCH_DATA_DIR: process.env.LT_DATA, LUNCH_TZ: 'Asia/Dhaka' };
     mkdirSync(process.env.LT_DATA, { recursive: true });
     const server = spawn(process.env.LT_BIN, ['serve'], { env, stdio: 'ignore' });
     const pairCode = () => /Pairing code: (\w{6})/.exec(execFileSync(process.env.LT_BIN, ['pair'], { env }).toString())[1];

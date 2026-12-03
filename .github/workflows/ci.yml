@@ -1,0 +1,58 @@
+name: CI
+
+on:
+  push:
+    branches: [main, develop, "feat/**"]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    name: Go + extension tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: make test
+
+  e2e:
+    name: End-to-end (Chromium + server + phone page)
+    needs: test
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Install Chromium
+        run: npx -y playwright@1.49.1 install --with-deps chromium
+      - run: make e2e
+
+  docker:
+    name: Docker image builds
+    needs: test
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: docker build --build-arg VERSION=ci -t lunch-tracker:ci .
+      - name: Smoke test
+        run: |
+          docker run -d --name lt -p 127.0.0.1:5000:5000 lunch-tracker:ci
+          for i in $(seq 1 20); do curl -fsS 127.0.0.1:5000/healthz && break; sleep 0.5; done
+          curl -fsS -o /dev/null 127.0.0.1:5000/api/lunch/
+          docker exec lt /lunch-tracker pair | grep -q 'Pairing code'

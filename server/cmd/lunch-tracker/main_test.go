@@ -28,3 +28,20 @@ func TestSplitList(t *testing.T) {
 		t.Errorf("splitList = %v", got)
 	}
 }
+
+func TestCheckOwnerAllowsNonRoot(t *testing.T) {
+	// Tests don't run as root; the guard must stay out of the way then.
+	if err := checkOwner(t.TempDir()); err != nil {
+		t.Errorf("checkOwner as non-root = %v", err)
+	}
+}
+
+func TestExportExtension(t *testing.T) {
+	out := t.TempDir() + "/ext.zip"
+	if err := exportExtension([]string{out}); err != nil {
+		t.Fatal(err)
+	}
+	if err := exportExtension(nil); err == nil {
+		t.Error("missing path should be an error")
+	}
+}

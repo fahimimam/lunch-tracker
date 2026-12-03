@@ -1,0 +1,40 @@
+# Lunch Tracker + Caddy (automatic HTTPS from Let's Encrypt).
+#
+#   cd server/deploy
+#   DOMAIN=lunch.example.com docker compose up -d --build
+#   docker compose exec lunch-tracker /lunch-tracker pair
+#
+# DOMAIN must point (DNS A/AAAA record) at this machine, and ports 80 and
+# 443 must be reachable from the internet so Caddy can get a certificate.
+
+services:
+  lunch-tracker:
+    build:
+      context: ../..
+      args:
+        VERSION: ${VERSION:-dev}
+    restart: unless-stopped
+    environment:
+      LUNCH_TZ: ${LUNCH_TZ:-Asia/Dhaka}
+      # LUNCH_BASE_PATH: /api/lunch   # default; "/" serves at the domain root
+    volumes:
+      - lunch-data:/data
+
+  caddy:
+    image: caddy:2
+    restart: unless-stopped
+    depends_on: [lunch-tracker]
+    environment:
+      DOMAIN: ${DOMAIN:?set DOMAIN, e.g. DOMAIN=lunch.example.com}
+    ports:
+      - "${HTTP_PORT:-80}:80"
+      - "${HTTPS_PORT:-443}:443"
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy-data:/data
+      - caddy-config:/config
+
+volumes:
+  lunch-data:
+  caddy-data:
+  caddy-config:
