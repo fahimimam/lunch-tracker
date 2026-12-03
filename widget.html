@@ -49,6 +49,7 @@
     <p class="status" id="status">Loading…</p>
     <p class="meta" id="meta">Fetching today's state.</p>
     <div class="actions">
+      <button id="clockin" type="button">Clock In Now</button>
       <button id="refresh" type="button">Refresh</button>
       <button id="leave"   type="button">Mark as on Leave</button>
     </div>
@@ -60,6 +61,12 @@
   const BASE = API ? API.replace(/\/$/, "") : "";
   const STATUS_URL   = BASE + "/api/lunch/state";
   const LEAVE_URL    = BASE + "/api/lunch/leave";
+  const CLOCKIN_URL  = BASE + "/api/lunch/clockin";
+
+  // Shared client secret validated by Nginx. Same value as the Go
+  // template and the Tampermonkey userscript -- rotate all three
+  // together if you ever change it.
+  const CLIENT_SECRET = "";
 
   const $status = document.getElementById("status");
   const $meta   = document.getElementById("meta");
@@ -114,10 +121,52 @@
     await fetch(LEAVE_URL, {
       method: "POST",
       credentials: "omit",
-      headers: { "Content-Type": "application/json" },
+      headers: { "Content-Type": "application/json", "X-Client-Secret": CLIENT_SECRET },
       body: JSON.stringify({}),
     });
     load();
+  });
+  document.getElementById("clockin").addEventListener("click", async () => {
+    // Build today's date + current wall-clock as "hh:mm:ss AM/PM" in
+    // the browser's local TZ -- mirrors the format the HRMS page
+    // renders, so handleClockIn's parseClockIn path accepts it.
+    const d = new Date();
+    const date = d.getFullYear() + "-" +
+      String(d.getMonth() + 1).padStart(2, "0") + "-" +
+      String(d.getDate()).padStart(2, "0");
+    let hh = d.getHours();
+    const mm = String(d.getMinutes()).padStart(2, "0");
+    const ss = String(d.getSeconds()).padStart(2, "0");
+    const ampm = hh >= 12 ? "PM" : "AM";
+    let hh12 = hh % 12;
+    if (hh12 === 0) hh12 = 12;
+    const clockInStr = hh12 + ":" + mm + ":" + ss + " " + ampm;
+    if (!confirm("Clock in for today (" + date + ") at " + clockInStr + "?\n\nUse this when HRMS is down.")) return;
+    const btn = document.getElementById("clockin");
+    const original = btn.textContent;
+    btn.disabled = true;
+    btn.textContent = "Clocking in...";
+    try {
+      const r = await fetch(CLOCKIN_URL, {
+        method: "POST",
+        credentials: "omit",
+        headers: {
+          "Content-Type": "application/json",
+          "X-Client-Secret": CLIENT_SECRET,
+        },
+        body: JSON.stringify({ date: date, clockIn: clockInStr }),
+      });
+      if (!r.ok) {
+        const t = await r.text();
+        throw new Error("HTTP " + r.status + (t ? ": " + t : ""));
+      }
+      btn.textContent = "Clocked in!";
+      setTimeout(load, 600);
+    } catch (e) {
+      btn.disabled = false;
+      btn.textContent = original;
+      alert("Could not clock in: " + e.message);
+    }
   });
 
   load();
