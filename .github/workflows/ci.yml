@@ -60,4 +60,5 @@ jobs:
           sudo chmod 755 /opt/lunch-tracker/bin/lunch-tracker
           out="$(systemd-analyze verify deploy/lunch-tracker.service 2>&1 || true)"
           echo "$out"
-          ! echo "$out" | grep -viE 'bus|connect' | grep -q .
+          # Only judge our unit; the runner's own units print unrelated warnings.
+          ! echo "$out" | grep 'lunch-tracker\.service' | grep -q .
